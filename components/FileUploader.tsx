@@ -4,6 +4,7 @@ import { upload } from "@vercel/blob/client";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { CloseIcon, UploadIcon } from "@/components/Icons";
+import type { StoredFile } from "@/lib/db";
 import { formatBytes } from "@/lib/format";
 
 const BLOB_MAX_FILE_SIZE = 200 * 1024 * 1024;
@@ -20,7 +21,7 @@ function uploadViaServer(
   onProgress: (percentage: number) => void,
   registerAbort: (abort: () => void) => void
 ) {
-  return new Promise<{ id: string }>((resolve, reject) => {
+  return new Promise<{ id: string; file?: StoredFile }>((resolve, reject) => {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("title", title);
@@ -41,11 +42,12 @@ function uploadViaServer(
       try {
         const data = JSON.parse(xhr.responseText || "{}") as {
           id?: string;
+          file?: StoredFile;
           error?: string;
         };
         if (xhr.status >= 200 && xhr.status < 300 && data.id) {
           onProgress(100);
-          resolve({ id: data.id });
+          resolve({ id: data.id, file: data.file });
         } else {
           reject(new Error(data.error || "Upload failed. Please try again."));
         }
@@ -61,7 +63,13 @@ function uploadViaServer(
   });
 }
 
-export function FileUploader({ storageReady }: { storageReady: boolean }) {
+export function FileUploader({
+  storageReady,
+  onUploaded
+}: {
+  storageReady: boolean;
+  onUploaded?: (file: StoredFile) => void;
+}) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const abortUploadRef = useRef<(() => void) | null>(null);
@@ -144,6 +152,8 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
     setError(false);
 
     try {
+      let uploadedFile: StoredFile | undefined;
+
       if (storageReady) {
         const blob = await upload(file.name, file, {
           access: "public",
@@ -167,15 +177,19 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
             title: resolvedTitle
           })
         });
-        const result = (await response.json()) as { error?: string };
+        const result = (await response.json()) as {
+          error?: string;
+          file?: StoredFile;
+        };
         if (!response.ok) {
           throw new Error(
             result.error || "The file uploaded but could not be added to the shelf."
           );
         }
+        uploadedFile = result.file;
       } else {
         setMessage("Uploading file…");
-        await uploadViaServer(
+        const result = await uploadViaServer(
           file,
           resolvedTitle,
           (percentage) => {
@@ -186,6 +200,11 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
             abortUploadRef.current = abortXhr;
           }
         );
+        uploadedFile = result.file;
+      }
+
+      if (uploadedFile && onUploaded) {
+        onUploaded(uploadedFile);
       }
 
       clearSelectedFile();

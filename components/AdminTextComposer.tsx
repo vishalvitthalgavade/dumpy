@@ -1,8 +1,10 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, useTransition } from "react";
 import { createTextStateAction, type ActionFeedbackState } from "@/app/actions";
 import { UploadIcon } from "@/components/Icons";
+import type { TextEntry } from "@/lib/db";
 import { countWordsAndLines } from "@/lib/text-files";
 
 function titleFromFileName(fileName: string) {
@@ -10,7 +12,12 @@ function titleFromFileName(fileName: string) {
   return lastDot > 0 ? fileName.slice(0, lastDot) : fileName;
 }
 
-export function AdminTextComposer() {
+export function AdminTextComposer({
+  onCreated
+}: {
+  onCreated?: (entry: TextEntry) => void;
+}) {
+  const router = useRouter();
   const [state, setState] = useState<ActionFeedbackState>({ ok: false });
   const [isPending, startTransition] = useTransition();
   const [title, setTitle] = useState("");
@@ -57,11 +64,15 @@ export function AdminTextComposer() {
       const next = await createTextStateAction(state, formData);
       setState(next);
       if (next.ok) {
+        if (next.entry && onCreated) {
+          onCreated(next.entry);
+        }
         setTitle("");
         setContent("");
         if (fileInputRef.current) {
           fileInputRef.current.value = "";
         }
+        router.refresh();
       }
     });
   }

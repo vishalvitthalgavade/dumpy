@@ -42,9 +42,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Files must be 200 MB or smaller." }, { status: 413 });
     }
 
-    let id: string | undefined;
+    let created: Awaited<ReturnType<typeof createFile>> = null;
     try {
-      id = await createFile({
+      created = await createFile({
         title: title || titleFromFileName(fileName),
         fileName,
         mimeType: metadata.contentType || "application/octet-stream",
@@ -55,12 +55,12 @@ export async function POST(request: Request) {
       await del(url).catch((cleanupError) => console.error("[upload] orphan cleanup failed", cleanupError));
       throw error;
     }
-    if (!id) throw new Error("The file metadata could not be saved.");
+    if (!created) throw new Error("The file metadata could not be saved.");
 
     revalidateTag("files", { expire: 0 });
     revalidatePath("/");
     revalidatePath("/admin");
-    return NextResponse.json({ id });
+    return NextResponse.json({ id: created.id, file: created });
   } catch (error) {
     console.error("[upload] Could not finalize uploaded file", error);
     return NextResponse.json(

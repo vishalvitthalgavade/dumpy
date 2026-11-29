@@ -1,11 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useFormStatus } from "react-dom";
 import { CheckIcon, CloseIcon, TrashIcon } from "@/components/Icons";
 
-export function DeleteButton({ label }: { label: string }) {
-  const { pending } = useFormStatus();
+export function DeleteButton({
+  label,
+  onConfirm,
+  busy = false
+}: {
+  label: string;
+  onConfirm: () => void;
+  busy?: boolean;
+}) {
   const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
@@ -22,16 +28,20 @@ export function DeleteButton({ label }: { label: string }) {
         <button
           aria-label={`Confirm delete ${label}`}
           className="btn compact danger confirm-delete-btn"
-          disabled={pending}
-          type="submit"
+          disabled={busy}
+          onClick={() => {
+            setConfirming(false);
+            onConfirm();
+          }}
+          type="button"
         >
-          {pending ? <span className="button-skeleton" /> : <CheckIcon />}
-          <span>{pending ? "Deleting..." : "Confirm"}</span>
+          {busy ? <span className="button-skeleton" /> : <CheckIcon />}
+          <span>{busy ? "Deleting…" : "Confirm"}</span>
         </button>
         <button
           aria-label={`Cancel delete ${label}`}
           className="icon-btn compact-icon"
-          disabled={pending}
+          disabled={busy}
           onClick={() => setConfirming(false)}
           title="Cancel"
           type="button"
@@ -44,14 +54,14 @@ export function DeleteButton({ label }: { label: string }) {
 
   return (
     <button
-      aria-label={pending ? `Deleting ${label}` : `Delete ${label}`}
+      aria-label={busy ? `Deleting ${label}` : `Delete ${label}`}
       className="icon-btn danger"
-      disabled={pending}
+      disabled={busy}
       onClick={() => setConfirming(true)}
       title={`Delete ${label}`}
       type="button"
     >
-      {pending ? <span className="button-skeleton" /> : <TrashIcon />}
+      {busy ? <span className="button-skeleton" /> : <TrashIcon />}
     </button>
   );
 }

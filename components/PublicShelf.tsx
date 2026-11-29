@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import {
   CheckIcon,
@@ -8,8 +9,7 @@ import {
   DownloadIcon,
   EyeIcon,
   FileIcon,
-  SearchIcon,
-  TextIcon
+  SearchIcon
 } from "@/components/Icons";
 import { MotionCard, MotionList, MotionPress } from "@/components/MotionPrimitives";
 import type { ContentAnalytics } from "@/lib/analytics";
@@ -41,6 +41,7 @@ export function PublicShelf({
   analyticsById?: Record<string, ContentAnalytics>;
   pdfs: StoredFile[];
 }) {
+  const router = useRouter();
   const [query, setQuery] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyError, setCopyError] = useState("");
@@ -52,6 +53,8 @@ export function PublicShelf({
   const inflightPrefetchRef = useRef<Map<string, Promise<string | null>>>(
     new Map()
   );
+  const copyTimerRef = useRef<number | null>(null);
+  const prefetchedRoutesRef = useRef<Set<string>>(new Set());
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -114,6 +117,19 @@ export function PublicShelf({
     return promise;
   }
 
+  function setCopiedFeedback(key: string) {
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    setCopiedKey(key);
+    copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1500);
+  }
+
+  function prefetchRoute(href: string) {
+    if (!prefetchedRoutesRef.current.has(href)) {
+      prefetchedRoutesRef.current.add(href);
+      router.prefetch(href);
+    }
+  }
+
   function prefetchText(pdf: StoredFile) {
     if (
       pdf.sizeBytes <= MAX_PREFETCH_BYTES &&
@@ -131,8 +147,7 @@ export function PublicShelf({
       : `/api/files/${pdf.id}`;
     const ok = await copyToClipboard(`${window.location.origin}${targetPath}`);
     if (ok) {
-      setCopiedKey(`link:${pdf.id}`);
-      window.setTimeout(() => setCopiedKey(null), 1500);
+      setCopiedFeedback(`link:${pdf.id}`);
     } else {
       setCopyError("Could not access clipboard on this browser.");
     }
@@ -144,8 +159,7 @@ export function PublicShelf({
     if (cached !== undefined) {
       const ok = await copyToClipboard(cached);
       if (ok) {
-        setCopiedKey(`text:${pdf.id}`);
-        window.setTimeout(() => setCopiedKey(null), 1600);
+        setCopiedFeedback(`text:${pdf.id}`);
       } else {
         setCopyError("Could not access clipboard. Open Read to select and copy.");
       }
@@ -179,8 +193,7 @@ export function PublicShelf({
       }
 
       if (copied) {
-        setCopiedKey(`text:${pdf.id}`);
-        window.setTimeout(() => setCopiedKey(null), 1600);
+        setCopiedFeedback(`text:${pdf.id}`);
       } else {
         setCopyError("Could not copy file text. Tap Read to open and copy.");
       }
@@ -283,7 +296,14 @@ export function PublicShelf({
                   <div className="card-copy">
                     <h4>
                       {textReadable ? (
-                        <Link className="card-title-link" href={`/files/${pdf.id}`}>
+                        <Link
+                          className="card-title-link"
+                          href={`/files/${pdf.id}`}
+                          onFocus={() => prefetchRoute(`/files/${pdf.id}`)}
+                          onMouseEnter={() => prefetchRoute(`/files/${pdf.id}`)}
+                          onTouchStart={() => prefetchRoute(`/files/${pdf.id}`)}
+                          prefetch={false}
+                        >
                           {pdf.title}
                         </Link>
                       ) : (
@@ -306,12 +326,16 @@ export function PublicShelf({
                       <>
                         <MotionPress>
                           <Link
-                            className="btn compact primary"
+                            aria-label="Read text file"
+                            className="icon-btn primary"
                             href={`/files/${pdf.id}`}
+                            onFocus={() => prefetchRoute(`/files/${pdf.id}`)}
+                            onMouseEnter={() => prefetchRoute(`/files/${pdf.id}`)}
+                            onTouchStart={() => prefetchRoute(`/files/${pdf.id}`)}
+                            prefetch={false}
                             title="Read text file"
                           >
-                            <TextIcon />
-                            <span>Read</span>
+                            <EyeIcon />
                           </Link>
                         </MotionPress>
                         <MotionPress>

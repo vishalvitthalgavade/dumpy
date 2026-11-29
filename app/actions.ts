@@ -2,6 +2,7 @@
 
 import { revalidatePath, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { del } from "@vercel/blob";
 import {
   clearAdminSession,
@@ -11,9 +12,9 @@ import {
 } from "@/lib/auth";
 import {
   createTextEntry,
-  deleteFile,
-  deleteTextEntry,
-  getFileMeta,
+  deleteFileReturning,
+  deleteTextEntryReturning,
+  type TextEntry,
   updateFileTitle,
   updateTextEntry
 } from "@/lib/db";
@@ -22,6 +23,7 @@ export type ActionFeedbackState = {
   ok: boolean;
   message?: string;
   error?: string;
+  entry?: TextEntry;
   nonce?: number;
 };
 
@@ -88,13 +90,17 @@ export async function createTextStateAction(
   }
 
   try {
-    await createTextEntry({ title, content });
+    const entry = await createTextEntry({ title, content });
+    if (!entry) {
+      throw new Error("Could not create text entry.");
+    }
     updateTag("texts");
     revalidatePath("/");
     revalidatePath("/admin");
     return {
       ok: true,
       message: "zala re uploading",
+      entry,
       nonce: Date.now()
     };
   } catch (error) {
@@ -143,7 +149,7 @@ export async function deleteTextAction(formData: FormData) {
   if (!id) {
     return;
   }
-  await deleteTextEntry(id);
+  await deleteTextEntryReturning(id);
 
   updateTag("texts");
   revalidatePath("/");
@@ -192,15 +198,17 @@ export async function deleteFileAction(formData: FormData) {
     return;
   }
 
-  const file = await getFileMeta(id);
-  if (file?.blobUrl && process.env.BLOB_READ_WRITE_TOKEN) {
-    try {
-      await del(file.blobUrl);
-    } catch (error) {
-      console.error("[admin] blob delete failed, continuing DB cleanup", error);
-    }
+  const deleted = await deleteFileReturning(id);
+  if (deleted?.blobUrl && process.env.BLOB_READ_WRITE_TOKEN) {
+    const blobUrl = deleted.blobUrl;
+    after(async () => {
+      try {
+        await del(blobUrl);
+      } catch (error) {
+        console.error("[admin] blob delete failed", error);
+      }
+    });
   }
-  await deleteFile(id);
 
   updateTag("files");
   revalidatePath("/");

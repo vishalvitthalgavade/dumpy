@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useMemo, useRef, useState } from "react";
 import {
   CheckIcon,
   CopyIcon,
@@ -26,11 +27,14 @@ export function TextShelf({
   analyticsById?: Record<string, ContentAnalytics>;
   entries: TextEntry[];
 }) {
+  const router = useRouter();
   const [query, setQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState("");
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const copyTimerRef = useRef<number | null>(null);
+  const prefetchedRoutesRef = useRef<Set<string>>(new Set());
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -64,12 +68,20 @@ export function TextShelf({
   const visibleEntries = filtered.slice(0, visibleLimit);
   const hasMore = filtered.length > visibleLimit;
 
+  function prefetchRoute(href: string) {
+    if (!prefetchedRoutesRef.current.has(href)) {
+      prefetchedRoutesRef.current.add(href);
+      router.prefetch(href);
+    }
+  }
+
   async function copyText(entry: TextEntry) {
     setCopyError("");
     const ok = await copyToClipboard(entry.content);
     if (ok) {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
       setCopiedId(entry.id);
-      window.setTimeout(() => setCopiedId(null), 1600);
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1600);
     } else {
       setCopyError("Could not access clipboard. Tap Read to copy manually.");
     }
@@ -142,6 +154,7 @@ export function TextShelf({
                 lastViewed: null
               };
               const isCopied = copiedId === entry.id;
+              const href = `/texts/${entry.id}`;
 
               return (
                 <MotionCard className="card content-card" key={entry.id}>
@@ -150,11 +163,25 @@ export function TextShelf({
                   </div>
                   <div className="card-copy">
                     <h4>
-                      <Link className="card-title-link" href={`/texts/${entry.id}`}>
+                      <Link
+                        className="card-title-link"
+                        href={href}
+                        onFocus={() => prefetchRoute(href)}
+                        onMouseEnter={() => prefetchRoute(href)}
+                        onTouchStart={() => prefetchRoute(href)}
+                        prefetch={false}
+                      >
                         {entry.title}
                       </Link>
                     </h4>
-                    <Link className="card-preview-link" href={`/texts/${entry.id}`}>
+                    <Link
+                      className="card-preview-link"
+                      href={href}
+                      onFocus={() => prefetchRoute(href)}
+                      onMouseEnter={() => prefetchRoute(href)}
+                      onTouchStart={() => prefetchRoute(href)}
+                      prefetch={false}
+                    >
                       <p>
                         {entry.contentPreview}
                         {entry.characterCount > entry.contentPreview.length ? "..." : ""}
@@ -173,12 +200,16 @@ export function TextShelf({
                   <div className="card-actions">
                     <MotionPress>
                       <Link
-                        className="btn compact primary"
-                        href={`/texts/${entry.id}`}
+                        aria-label="Read full text"
+                        className="icon-btn primary"
+                        href={href}
+                        onFocus={() => prefetchRoute(href)}
+                        onMouseEnter={() => prefetchRoute(href)}
+                        onTouchStart={() => prefetchRoute(href)}
+                        prefetch={false}
                         title="Read full text"
                       >
                         <EyeIcon />
-                        <span>Read</span>
                       </Link>
                     </MotionPress>
                     <MotionPress>

@@ -1,3 +1,5 @@
+import { del } from "@vercel/blob";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { after, NextResponse } from "next/server";
 import {
   prepareVisitorContext,
@@ -5,7 +7,8 @@ import {
   VISITOR_SESSION_COOKIE,
   VISITOR_SESSION_MAX_AGE
 } from "@/lib/analytics";
-import { getFile, isValidUuid } from "@/lib/db";
+import { requireAdmin } from "@/lib/auth";
+import { deleteFileReturning, getFile, isValidUuid } from "@/lib/db";
 import { isTextFile } from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
@@ -123,7 +126,13 @@ export async function GET(
   };
 
   if (file.blob_url) {
-    if (download || !canInline) {
+    if (download) {
+      const blobDownloadUrl = new URL(file.blob_url);
+      blobDownloadUrl.searchParams.set("download", "1");
+      return attachVisitorCookie(NextResponse.redirect(blobDownloadUrl.toString(), 302));
+    }
+
+    if (!canInline) {
       return attachVisitorCookie(NextResponse.redirect(file.blob_url, 302));
     }
 
@@ -193,7 +202,10 @@ export async function GET(
     return attachVisitorCookie(
       new NextResponse(null, {
         status: 304,
-        headers: { ETag: etag, "Cache-Control": "public, max-age=60, stale-while-revalidate=300" }
+        headers: {
+          ETag: etag,
+          "Cache-Control": "public, max-age=60, stale-while-revalidate=300"
+        }
       })
     );
   }
@@ -239,4 +251,53 @@ export async function GET(
       }
     })
   );
+}
+
+export async function DELETE(
+  _request: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    await requireAdmin();
+  } catch {
+    return NextResponse.json(
+      { error: "Admin session expired. Please sign in again." },
+      { status: 401 }
+    );
+  }
+
+  const { id } = await params;
+  if (!isValidUuid(id)) {
+    return NextResponse.json({ error: "File not found" }, { status: 404 });
+  }
+
+  try {
+    const deleted = await deleteFileReturning(id);
+    if (!deleted) {
+      return NextResponse.json({ error: "File not found" }, { status: 404 });
+    }
+
+    if (deleted.blobUrl && process.env.BLOB_READ_WRITE_TOKEN) {
+      const blobUrl = deleted.blobUrl;
+      after(async () => {
+        try {
+          await del(blobUrl);
+        } catch (error) {
+          console.error("[admin] background blob delete failed", error);
+        }
+      });
+    }
+
+    revalidateTag("files", { expire: 0 });
+    revalidatePath("/");
+    revalidatePath("/admin");
+
+    return NextResponse.json({ ok: true, id, sizeBytes: deleted.sizeBytes });
+  } catch (error) {
+    console.error("[admin] delete file failed", error);
+    return NextResponse.json(
+      { error: "Could not delete file. Please try again." },
+      { status: 500 }
+    );
+  }
 }

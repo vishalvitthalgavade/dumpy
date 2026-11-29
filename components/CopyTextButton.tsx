@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckIcon, CopyIcon } from "@/components/Icons";
 import { copyToClipboard } from "@/lib/clipboard";
 
@@ -19,13 +19,17 @@ export function CopyTextButton({
 }) {
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
   async function handleCopy() {
     const ok = await copyToClipboard(content);
-    if (!ok) {
-      return;
+    if (ok) {
+      setCopied(true);
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
   }
 
   return (

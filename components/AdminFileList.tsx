@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DeleteButton } from "@/components/DeleteButton";
 import {
   CheckIcon,
   CopyIcon,
@@ -12,7 +13,6 @@ import {
   SearchIcon,
   TextIcon
 } from "@/components/Icons";
-import { DeleteButton } from "@/components/DeleteButton";
 import type { ContentAnalytics } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import type { StoredFile } from "@/lib/db";
@@ -30,17 +30,27 @@ function fileKind(name: string) {
 
 export function AdminFileList({
   analyticsById,
-  deleteAction,
+  onDelete,
+  deletingIds,
+  deleteError,
   files
 }: {
   analyticsById: Record<string, ContentAnalytics>;
-  deleteAction: (formData: FormData) => void;
+  onDelete: (id: string) => void;
+  deletingIds?: Set<string>;
+  deleteError?: string;
   files: StoredFile[];
 }) {
   const [query, setQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<AdminFileSort>("newest");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+
+  useEffect(() => {
+    if (!copiedId) return;
+    const timer = window.setTimeout(() => setCopiedId(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copiedId]);
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -81,7 +91,6 @@ export function AdminFileList({
     const ok = await copyToClipboard(`${window.location.origin}${path}`);
     if (ok) {
       setCopiedId(file.id);
-      window.setTimeout(() => setCopiedId(null), 1500);
     }
   }
 
@@ -94,6 +103,12 @@ export function AdminFileList({
         </div>
         <span className="count-badge">{files.length} stored</span>
       </div>
+
+      {deleteError ? (
+        <p className="toast error shelf-error-toast" role="alert">
+          {deleteError}
+        </p>
+      ) : null}
 
       {files.length > 0 ? (
         <div className="shelf-toolbar">
@@ -128,6 +143,7 @@ export function AdminFileList({
         {visibleFiles.length ? (
           visibleFiles.map((file) => {
             const textReadable = isTextFile(file.fileName, file.mimeType);
+            const busy = deletingIds?.has(file.id) ?? false;
             return (
               <article className="card content-card admin-card" key={file.id}>
                 <div className="resource-icon file-type-icon">
@@ -150,6 +166,7 @@ export function AdminFileList({
                       aria-label="Read text file"
                       className="icon-btn primary"
                       href={`/files/${file.id}`}
+                      prefetch={false}
                       title="Read text file"
                     >
                       <TextIcon />
@@ -177,6 +194,7 @@ export function AdminFileList({
                     aria-label="Edit file"
                     className="icon-btn"
                     href={`/admin/files/${file.id}/edit`}
+                    prefetch={false}
                     title="Edit file"
                   >
                     <EditIcon />
@@ -190,10 +208,11 @@ export function AdminFileList({
                     <DownloadIcon />
                     <span className="hide-xs-label">Download</span>
                   </a>
-                  <form action={deleteAction}>
-                    <input name="id" type="hidden" value={file.id} />
-                    <DeleteButton label="file" />
-                  </form>
+                  <DeleteButton
+                    busy={busy}
+                    label="file"
+                    onConfirm={() => onDelete(file.id)}
+                  />
                 </div>
               </article>
             );

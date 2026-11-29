@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DeleteButton } from "@/components/DeleteButton";
 import {
   CheckIcon,
   CopyIcon,
@@ -10,7 +11,6 @@ import {
   SearchIcon,
   TextIcon
 } from "@/components/Icons";
-import { DeleteButton } from "@/components/DeleteButton";
 import type { ContentAnalytics } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import type { TextEntry } from "@/lib/db";
@@ -22,17 +22,27 @@ const PAGE_SIZE = 30;
 
 export function AdminTextList({
   analyticsById,
-  deleteAction,
+  onDelete,
+  deletingIds,
+  deleteError,
   entries
 }: {
   analyticsById: Record<string, ContentAnalytics>;
-  deleteAction: (formData: FormData) => void;
+  onDelete: (id: string) => void;
+  deletingIds?: Set<string>;
+  deleteError?: string;
   entries: TextEntry[];
 }) {
   const [query, setQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<AdminTextSort>("newest");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+
+  useEffect(() => {
+    if (!copiedId) return;
+    const timer = window.setTimeout(() => setCopiedId(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copiedId]);
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -70,7 +80,6 @@ export function AdminTextList({
     const ok = await copyToClipboard(entry.content);
     if (ok) {
       setCopiedId(entry.id);
-      window.setTimeout(() => setCopiedId(null), 1500);
     }
   }
 
@@ -83,6 +92,12 @@ export function AdminTextList({
         </div>
         <span className="count-badge">{entries.length} saved</span>
       </div>
+
+      {deleteError ? (
+        <p className="toast error shelf-error-toast" role="alert">
+          {deleteError}
+        </p>
+      ) : null}
 
       {entries.length > 0 ? (
         <div className="shelf-toolbar">
@@ -115,58 +130,64 @@ export function AdminTextList({
 
       <div className="pdf-list">
         {visibleEntries.length ? (
-          visibleEntries.map((entry) => (
-            <article className="card content-card admin-card" key={entry.id}>
-              <div className="resource-icon text-icon">
-                <TextIcon />
-              </div>
-              <div className="card-copy">
-                <h4>{entry.title}</h4>
-                <p>
-                  {entry.contentPreview.slice(0, 110)}
-                  {entry.characterCount > 110 ? "..." : ""}
-                </p>
-                <div className="meta-row">
-                  <span>{entry.characterCount.toLocaleString()} chars</span>
-                  <span>Saved {formatDate(entry.createdAt)}</span>
-                  <span>
-                    <EyeIcon /> {analyticsById[entry.id]?.totalViews ?? 0} views
-                  </span>
+          visibleEntries.map((entry) => {
+            const busy = deletingIds?.has(entry.id) ?? false;
+            return (
+              <article className="card content-card admin-card" key={entry.id}>
+                <div className="resource-icon text-icon">
+                  <TextIcon />
                 </div>
-              </div>
-              <div className="card-actions admin-card-actions">
-                <Link
-                  aria-label="View text"
-                  className="icon-btn primary"
-                  href={`/texts/${entry.id}`}
-                  title="Read text"
-                >
-                  <EyeIcon />
-                </Link>
-                <button
-                  aria-label={copiedId === entry.id ? "Text copied" : "Copy text"}
-                  className={copiedId === entry.id ? "icon-btn copied" : "icon-btn"}
-                  onClick={() => handleCopyText(entry)}
-                  title={copiedId === entry.id ? "Copied!" : "Copy text"}
-                  type="button"
-                >
-                  {copiedId === entry.id ? <CheckIcon /> : <CopyIcon />}
-                </button>
-                <Link
-                  aria-label="Edit text"
-                  className="icon-btn"
-                  href={`/admin/texts/${entry.id}/edit`}
-                  title="Edit text"
-                >
-                  <EditIcon />
-                </Link>
-                <form action={deleteAction}>
-                  <input name="id" type="hidden" value={entry.id} />
-                  <DeleteButton label="text" />
-                </form>
-              </div>
-            </article>
-          ))
+                <div className="card-copy">
+                  <h4>{entry.title}</h4>
+                  <p>
+                    {entry.contentPreview.slice(0, 110)}
+                    {entry.characterCount > 110 ? "..." : ""}
+                  </p>
+                  <div className="meta-row">
+                    <span>{entry.characterCount.toLocaleString()} chars</span>
+                    <span>Saved {formatDate(entry.createdAt)}</span>
+                    <span>
+                      <EyeIcon /> {analyticsById[entry.id]?.totalViews ?? 0} views
+                    </span>
+                  </div>
+                </div>
+                <div className="card-actions admin-card-actions">
+                  <Link
+                    aria-label="View text"
+                    className="icon-btn primary"
+                    href={`/texts/${entry.id}`}
+                    prefetch={false}
+                    title="Read text"
+                  >
+                    <EyeIcon />
+                  </Link>
+                  <button
+                    aria-label={copiedId === entry.id ? "Text copied" : "Copy text"}
+                    className={copiedId === entry.id ? "icon-btn copied" : "icon-btn"}
+                    onClick={() => handleCopyText(entry)}
+                    title={copiedId === entry.id ? "Copied!" : "Copy text"}
+                    type="button"
+                  >
+                    {copiedId === entry.id ? <CheckIcon /> : <CopyIcon />}
+                  </button>
+                  <Link
+                    aria-label="Edit text"
+                    className="icon-btn"
+                    href={`/admin/texts/${entry.id}/edit`}
+                    prefetch={false}
+                    title="Edit text"
+                  >
+                    <EditIcon />
+                  </Link>
+                  <DeleteButton
+                    busy={busy}
+                    label="text"
+                    onConfirm={() => onDelete(entry.id)}
+                  />
+                </div>
+              </article>
+            );
+          })
         ) : (
           <div className="empty">
             <TextIcon className="empty-icon" />

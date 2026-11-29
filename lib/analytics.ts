@@ -150,18 +150,19 @@ export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
     unique_content_views: string;
     page_views: string;
   }>(
-    `SELECT
-       (SELECT COUNT(DISTINCT visitor_id) FROM visitor_page_visits) AS total_visitors,
-       (SELECT COUNT(DISTINCT visitor_id) FROM visitor_page_visits
-        WHERE created_at >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')) AS today_visitors,
-       (SELECT COUNT(DISTINCT visitor_id) FROM visitor_page_visits
-        WHERE created_at >= NOW() - INTERVAL '5 minutes') AS active_visitors,
-       (SELECT COUNT(*) FROM (
-          SELECT DISTINCT visitor_id, path
-          FROM visitor_page_visits
-        ) unique_views) AS unique_content_views,
-       (SELECT COUNT(*) FROM visitor_page_visits
-       ) AS page_views`
+    `WITH bounds AS (
+       SELECT
+         date_trunc('day', NOW() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata' AS today_start,
+         NOW() - INTERVAL '5 minutes' AS active_since
+     )
+     SELECT
+       COUNT(DISTINCT v.visitor_id) AS total_visitors,
+       COUNT(DISTINCT v.visitor_id) FILTER (WHERE v.created_at >= b.today_start) AS today_visitors,
+       COUNT(DISTINCT v.visitor_id) FILTER (WHERE v.created_at >= b.active_since) AS active_visitors,
+       COUNT(DISTINCT (v.visitor_id::text || ':' || v.path)) AS unique_content_views,
+       COUNT(*) AS page_views
+     FROM visitor_page_visits v
+     CROSS JOIN bounds b`
   );
 
   const row = result.rows[0];
@@ -260,23 +261,47 @@ export async function getTextAnalyticsMap() {
 
 export async function getTopViewedFiles(limit = 5): Promise<TopContentAnalytics[]> {
   const result = await queryDatabase<{ id: string; title: string; total_views: string; unique_views: string; last_viewed: Date | null }>(
-    `SELECT f.id, f.title, COUNT(v.id) AS total_views, COUNT(DISTINCT v.visitor_id) AS unique_views, MAX(v.created_at) AS last_viewed
-     FROM stored_files f LEFT JOIN visitor_page_visits v
-       ON (
-         (v.path LIKE '/api/files/%' AND split_part(regexp_replace(v.path, '\\?.*$', ''), '/', 4) = f.id::text)
-         OR (v.path LIKE '/files/%' AND split_part(regexp_replace(v.path, '\\?.*$', ''), '/', 3) = f.id::text)
-       )
-     GROUP BY f.id, f.title ORDER BY total_views DESC, unique_views DESC, f.created_at DESC LIMIT $1`, [limit]
+    `WITH file_stats AS (
+       SELECT
+         CASE
+           WHEN path LIKE '/api/files/%' THEN split_part(regexp_replace(path, '\\?.*$', ''), '/', 4)
+           WHEN path LIKE '/files/%' THEN split_part(regexp_replace(path, '\\?.*$', ''), '/', 3)
+         END AS content_id,
+         COUNT(*) AS total_views,
+         COUNT(DISTINCT visitor_id) AS unique_views,
+         MAX(created_at) AS last_viewed
+       FROM visitor_page_visits
+       WHERE path LIKE '/api/files/%' OR path LIKE '/files/%'
+       GROUP BY content_id
+     )
+     SELECT f.id, f.title, COALESCE(s.total_views, 0) AS total_views, COALESCE(s.unique_views, 0) AS unique_views, s.last_viewed
+     FROM stored_files f
+     LEFT JOIN file_stats s ON s.content_id = f.id::text
+     ORDER BY COALESCE(s.total_views, 0) DESC, COALESCE(s.unique_views, 0) DESC, f.created_at DESC
+     LIMIT $1`,
+    [limit]
   );
   return result.rows.map(r => ({ id: r.id, title: r.title, ...mapContentRow(r) }));
 }
 
 export async function getTopViewedTexts(limit = 5): Promise<TopContentAnalytics[]> {
   const result = await queryDatabase<{ id: string; title: string; total_views: string; unique_views: string; last_viewed: Date | null }>(
-    `SELECT t.id, t.title, COUNT(v.id) AS total_views, COUNT(DISTINCT v.visitor_id) AS unique_views, MAX(v.created_at) AS last_viewed
-     FROM text_entries t LEFT JOIN visitor_page_visits v
-       ON split_part(v.path, '/', 3) = t.id::text AND v.path LIKE '/texts/%'
-     GROUP BY t.id, t.title ORDER BY total_views DESC, unique_views DESC, t.created_at DESC LIMIT $1`, [limit]
+    `WITH text_stats AS (
+       SELECT
+         split_part(path, '/', 3) AS content_id,
+         COUNT(*) AS total_views,
+         COUNT(DISTINCT visitor_id) AS unique_views,
+         MAX(created_at) AS last_viewed
+       FROM visitor_page_visits
+       WHERE path LIKE '/texts/%'
+       GROUP BY content_id
+     )
+     SELECT t.id, t.title, COALESCE(s.total_views, 0) AS total_views, COALESCE(s.unique_views, 0) AS unique_views, s.last_viewed
+     FROM text_entries t
+     LEFT JOIN text_stats s ON s.content_id = t.id::text
+     ORDER BY COALESCE(s.total_views, 0) DESC, COALESCE(s.unique_views, 0) DESC, t.created_at DESC
+     LIMIT $1`,
+    [limit]
   );
   return result.rows.map(r => ({ id: r.id, title: r.title, ...mapContentRow(r) }));
 }

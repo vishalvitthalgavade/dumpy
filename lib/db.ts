@@ -274,20 +274,56 @@ export async function getFile(id: string) {
 
 export async function createFile(input: {
   title: string; fileName: string; mimeType: string; sizeBytes: number; data?: Buffer; blobUrl?: string;
-}) {
-  const result = await queryDatabase<{ id: string }>(
+}): Promise<StoredFile | null> {
+  const result = await queryDatabase<{
+    id: string;
+    title: string;
+    file_name: string;
+    mime_type: string;
+    blob_url: string | null;
+    size_bytes: number;
+    created_at: Date;
+  }>(
     `INSERT INTO stored_files (title, file_name, mime_type, size_bytes, data, blob_url)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id, title, file_name, mime_type, blob_url, size_bytes, created_at`,
     [input.title, input.fileName, input.mimeType, input.sizeBytes, input.data ?? null, input.blobUrl ?? null]
   );
-  return result.rows[0]?.id;
+  const row = result.rows[0];
+  if (!row) {
+    return null;
+  }
+  return {
+    id: row.id,
+    title: row.title,
+    fileName: row.file_name,
+    mimeType: row.mime_type,
+    blobUrl: row.blob_url,
+    sizeBytes: row.size_bytes,
+    createdAt: row.created_at.toISOString()
+  };
+}
+
+export async function deleteFileReturning(id: string): Promise<{
+  blobUrl: string | null;
+  sizeBytes: number;
+} | null> {
+  if (!isValidUuid(id)) {
+    return null;
+  }
+  const result = await queryDatabase<{ blob_url: string | null; size_bytes: number }>(
+    `DELETE FROM stored_files WHERE id = $1 RETURNING blob_url, size_bytes`,
+    [id]
+  );
+  const row = result.rows[0];
+  if (!row) {
+    return null;
+  }
+  return { blobUrl: row.blob_url, sizeBytes: row.size_bytes };
 }
 
 export async function deleteFile(id: string) {
-  if (!isValidUuid(id)) {
-    return;
-  }
-  await queryDatabase("DELETE FROM stored_files WHERE id = $1", [id]);
+  await deleteFileReturning(id);
 }
 
 export async function updateFileTitle(id: string, title: string, fileName?: string) {
@@ -486,14 +522,32 @@ export async function getTextEntry(id: string): Promise<TextEntry | null> {
 export async function createTextEntry(input: {
   title: string;
   content: string;
-}) {
-  const result = await queryDatabase<{ id: string }>(
+}): Promise<TextEntry | null> {
+  const result = await queryDatabase<{
+    id: string;
+    title: string;
+    content: string;
+    created_at: Date;
+    updated_at: Date;
+  }>(
     `INSERT INTO text_entries (title, content)
      VALUES ($1, $2)
-     RETURNING id`,
+     RETURNING id, title, content, created_at, updated_at`,
     [input.title, input.content]
   );
-  return result.rows[0]?.id;
+  const row = result.rows[0];
+  if (!row) {
+    return null;
+  }
+  return {
+    id: row.id,
+    title: row.title,
+    content: row.content,
+    contentPreview: row.content.slice(0, 180),
+    characterCount: row.content.length,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString()
+  };
 }
 
 export async function updateTextEntry(input: {
@@ -513,12 +567,20 @@ export async function updateTextEntry(input: {
   );
 }
 
-export async function deleteTextEntry(id: string) {
+export async function deleteTextEntryReturning(id: string): Promise<boolean> {
   if (!isValidUuid(id)) {
-    return;
+    return false;
   }
 
-  await queryDatabase("DELETE FROM text_entries WHERE id = $1", [id]);
+  const result = await queryDatabase<{ id: string }>(
+    "DELETE FROM text_entries WHERE id = $1 RETURNING id",
+    [id]
+  );
+  return result.rows.length > 0;
+}
+
+export async function deleteTextEntry(id: string) {
+  await deleteTextEntryReturning(id);
 }
 
 export const getCachedFiles = unstable_cache(

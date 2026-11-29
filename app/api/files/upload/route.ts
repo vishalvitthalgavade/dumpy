@@ -60,7 +60,7 @@ export async function POST(request: Request) {
     }
 
     const data = Buffer.from(await uploaded.arrayBuffer());
-    const id = await createFile({
+    const created = await createFile({
       title: rawTitle || titleFromFileName(fileName),
       fileName,
       mimeType: uploaded.type || "application/octet-stream",
@@ -68,7 +68,7 @@ export async function POST(request: Request) {
       data
     });
 
-    if (!id) {
+    if (!created) {
       throw new Error("The file metadata could not be saved.");
     }
 
@@ -76,7 +76,7 @@ export async function POST(request: Request) {
     revalidatePath("/");
     revalidatePath("/admin");
 
-    return NextResponse.json({ id });
+    return NextResponse.json({ id: created.id, file: created });
   } catch (error) {
     console.error("[upload] Could not save file to database", error);
     return NextResponse.json(

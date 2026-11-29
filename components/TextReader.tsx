@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CopyTextButton } from "@/components/CopyTextButton";
 import { CheckIcon, CopyIcon, DownloadIcon } from "@/components/Icons";
 import { copyToClipboard, downloadTextAsFile } from "@/lib/clipboard";
@@ -60,6 +60,12 @@ export function TextReader({
   const [showLines, setShowLines] = useState(defaultMono);
   const [linkCopied, setLinkCopied] = useState(false);
 
+  useEffect(() => {
+    if (!linkCopied) return;
+    const timer = window.setTimeout(() => setLinkCopied(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [linkCopied]);
+
   function updateFontSize(next: FontSize) {
     try {
       window.localStorage.setItem(READER_SIZE_KEY, next);
@@ -73,7 +79,6 @@ export function TextReader({
     const ok = await copyToClipboard(`${window.location.origin}${sharePath}`);
     if (ok) {
       setLinkCopied(true);
-      window.setTimeout(() => setLinkCopied(false), 1600);
     }
   }
 
