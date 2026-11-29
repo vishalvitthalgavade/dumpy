@@ -24,7 +24,7 @@ import {
   type FileCategory
 } from "@/lib/text-files";
 
-type SortOrder = "newest" | "oldest" | "views" | "downloads" | "largest";
+type SortOrder = "custom" | "newest" | "oldest" | "views" | "downloads" | "largest";
 
 const PAGE_SIZE = 12;
 const MAX_PREFETCH_BYTES = 512 * 1024;
@@ -50,7 +50,7 @@ export function PublicShelf({
   const [query, setQuery] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [loadingTextId, setLoadingTextId] = useState<string | null>(null);
-  const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("custom");
   const [fileTypeFilter, setFileTypeFilter] = useState<FileCategory>("all");
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const textCacheRef = useRef<Map<string, string>>(new Map());
@@ -81,6 +81,10 @@ export function PublicShelf({
         .toLowerCase()
         .includes(cleanQuery);
     });
+
+    if (sortOrder === "custom") {
+      return matches;
+    }
 
     const sorted = [...matches];
     if (sortOrder === "oldest") {
@@ -256,6 +260,7 @@ export function PublicShelf({
           onChange={(event) => setSortOrder(event.target.value as SortOrder)}
           value={sortOrder}
         >
+          <option value="custom">Featured order</option>
           <option value="newest">Newest first</option>
           <option value="oldest">Oldest first</option>
           <option value="views">Most viewed</option>

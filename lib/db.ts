@@ -93,8 +93,29 @@ async function runSchemaInitialization() {
         SELECT 1
         FROM information_schema.columns
         WHERE table_schema = 'public'
+          AND table_name = 'stored_files'
+          AND column_name = 'sort_order'
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
           AND table_name = 'text_entries'
           AND column_name = 'copy_count'
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'text_entries'
+          AND column_name = 'sort_order'
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'site_settings'
+          AND column_name = 'regular_password_hash'
       )
       AND EXISTS (
         SELECT 1
@@ -145,10 +166,13 @@ async function runSchemaInitialization() {
     ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'General';
     ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
     ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS download_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
     CREATE INDEX IF NOT EXISTS stored_files_created_at_idx
       ON stored_files (created_at);
+    CREATE INDEX IF NOT EXISTS stored_files_sort_order_idx
+      ON stored_files (sort_order ASC, created_at DESC);
     CREATE INDEX IF NOT EXISTS stored_files_category_idx
       ON stored_files (category);
 
@@ -182,9 +206,12 @@ async function runSchemaInitialization() {
     ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
     ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'published';
     ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS copy_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
 
     CREATE INDEX IF NOT EXISTS text_entries_created_at_idx
       ON text_entries (created_at DESC);
+    CREATE INDEX IF NOT EXISTS text_entries_sort_order_idx
+      ON text_entries (sort_order ASC, created_at DESC);
     CREATE INDEX IF NOT EXISTS text_entries_status_idx
       ON text_entries (status);
     CREATE INDEX IF NOT EXISTS text_entries_category_idx
@@ -232,12 +259,15 @@ async function runSchemaInitialization() {
       admin_display_name TEXT NOT NULL DEFAULT 'Admin',
       admin_email TEXT NOT NULL DEFAULT '',
       admin_password_hash TEXT,
+      regular_password_hash TEXT,
       max_upload_mb INTEGER NOT NULL DEFAULT 10,
       allowed_extensions TEXT[] NOT NULL DEFAULT '{}',
       default_theme TEXT NOT NULL DEFAULT 'dark',
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       CONSTRAINT one_site_settings CHECK (id = 1)
     );
+
+    ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS regular_password_hash TEXT;
 
     INSERT INTO site_settings (id)
     VALUES (1)
@@ -329,6 +359,7 @@ export type StoredFile = {
   category: string;
   tags: string[];
   downloadCount: number;
+  sortOrder: number;
   createdAt: string;
   updatedAt: string;
   blobUrl?: string | null;
@@ -356,6 +387,7 @@ export type TextEntry = {
   tags: string[];
   status: NoteStatus;
   copyCount: number;
+  sortOrder: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -403,6 +435,7 @@ type FileRow = {
   category: string;
   tags: string[] | null;
   download_count: number;
+  sort_order?: number;
   created_at: Date;
   updated_at: Date;
 };
@@ -419,6 +452,7 @@ function mapFileRow(row: FileRow): StoredFile {
     category: row.category || "General",
     tags: Array.isArray(row.tags) ? row.tags : [],
     downloadCount: Number(row.download_count ?? 0),
+    sortOrder: Number(row.sort_order ?? 0),
     createdAt: row.created_at.toISOString(),
     updatedAt: (row.updated_at ?? row.created_at).toISOString()
   };
@@ -435,6 +469,7 @@ type TextRow = {
   tags: string[] | null;
   status: string;
   copy_count: number;
+  sort_order?: number;
   created_at: Date;
   updated_at: Date;
 };
@@ -451,6 +486,7 @@ function mapTextRow(row: TextRow): TextEntry {
     tags: Array.isArray(row.tags) ? row.tags : [],
     status: row.status === "draft" ? "draft" : "published",
     copyCount: Number(row.copy_count ?? 0),
+    sortOrder: Number(row.sort_order ?? 0),
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString()
   };
@@ -459,9 +495,9 @@ function mapTextRow(row: TextRow): TextEntry {
 export async function getFiles(): Promise<StoredFile[]> {
   const result = await queryDatabase<FileRow>(
     `SELECT id, title, file_name, mime_type, blob_url, size_bytes,
-            description, category, tags, download_count, created_at, updated_at
+            description, category, tags, download_count, sort_order, created_at, updated_at
      FROM stored_files
-     ORDER BY created_at DESC`
+     ORDER BY sort_order ASC, created_at DESC`
   );
   return result.rows.map(mapFileRow);
 }
@@ -472,7 +508,7 @@ export async function getFileMeta(id: string): Promise<StoredFile | null> {
   }
   const result = await queryDatabase<FileRow>(
     `SELECT id, title, file_name, mime_type, blob_url, size_bytes,
-            description, category, tags, download_count, created_at, updated_at
+            description, category, tags, download_count, sort_order, created_at, updated_at
      FROM stored_files
      WHERE id = $1`,
     [id]
@@ -514,11 +550,14 @@ export async function createFile(input: {
 }): Promise<StoredFile | null> {
   const result = await queryDatabase<FileRow>(
     `INSERT INTO stored_files (
-       title, file_name, mime_type, size_bytes, description, category, tags, data, blob_url
+       title, file_name, mime_type, size_bytes, description, category, tags, data, blob_url, sort_order
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     VALUES (
+       $1, $2, $3, $4, $5, $6, $7, $8, $9,
+       (SELECT COALESCE(MIN(sort_order), 1) - 1 FROM stored_files)
+     )
      RETURNING id, title, file_name, mime_type, blob_url, size_bytes,
-               description, category, tags, download_count, created_at, updated_at`,
+               description, category, tags, download_count, sort_order, created_at, updated_at`,
     [
       input.title,
       input.fileName,
@@ -674,6 +713,21 @@ export async function bulkUpdateFilesCategory(ids: string[], category: string) {
   return result.rows.length;
 }
 
+export async function reorderFiles(ids: string[]) {
+  const validIds = ids.filter(isValidUuid);
+  if (validIds.length === 0) return;
+  await queryDatabase(
+    `UPDATE stored_files AS f
+     SET sort_order = v.pos
+     FROM (
+       SELECT u.id, (u.ord - 1)::integer AS pos
+       FROM unnest($1::uuid[]) WITH ORDINALITY AS u(id, ord)
+     ) AS v
+     WHERE f.id = v.id`,
+    [validIds]
+  );
+}
+
 export async function getTotalStorageBytes(): Promise<number> {
   const result = await queryDatabase<{ total: string | null }>(
     `SELECT SUM(size_bytes)::bigint AS total FROM stored_files`
@@ -777,10 +831,10 @@ export async function getTextEntries(options?: {
   const result = await queryDatabase<TextRow>(
     `SELECT id, title, description, content, left(content, 180) AS content_preview,
             char_length(content) AS character_count, category, tags, status, copy_count,
-            created_at, updated_at
+            sort_order, created_at, updated_at
      FROM text_entries
      ${includeDrafts ? "" : "WHERE status = 'published'"}
-     ORDER BY created_at DESC`
+     ORDER BY sort_order ASC, created_at DESC`
   );
 
   return result.rows.map(mapTextRow);
@@ -796,7 +850,8 @@ export async function getTextEntry(
 
   const includeDrafts = options?.includeDrafts ?? true;
   const result = await queryDatabase<TextRow>(
-    `SELECT id, title, description, content, category, tags, status, copy_count, created_at, updated_at
+    `SELECT id, title, description, content, category, tags, status, copy_count,
+            sort_order, created_at, updated_at
      FROM text_entries
      WHERE id = $1 ${includeDrafts ? "" : "AND status = 'published'"}`,
     [id]
@@ -815,9 +870,13 @@ export async function createTextEntry(input: {
   status?: NoteStatus;
 }): Promise<TextEntry | null> {
   const result = await queryDatabase<TextRow>(
-    `INSERT INTO text_entries (title, description, content, category, tags, status)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING id, title, description, content, category, tags, status, copy_count, created_at, updated_at`,
+    `INSERT INTO text_entries (title, description, content, category, tags, status, sort_order)
+     VALUES (
+       $1, $2, $3, $4, $5, $6,
+       (SELECT COALESCE(MIN(sort_order), 1) - 1 FROM text_entries)
+     )
+     RETURNING id, title, description, content, category, tags, status, copy_count,
+               sort_order, created_at, updated_at`,
     [
       input.title,
       input.description ?? "",
@@ -829,6 +888,21 @@ export async function createTextEntry(input: {
   );
   const row = result.rows[0];
   return row ? mapTextRow(row) : null;
+}
+
+export async function reorderTexts(ids: string[]) {
+  const validIds = ids.filter(isValidUuid);
+  if (validIds.length === 0) return;
+  await queryDatabase(
+    `UPDATE text_entries AS t
+     SET sort_order = v.pos
+     FROM (
+       SELECT u.id, (u.ord - 1)::integer AS pos
+       FROM unnest($1::uuid[]) WITH ORDINALITY AS u(id, ord)
+     ) AS v
+     WHERE t.id = v.id`,
+    [validIds]
+  );
 }
 
 export async function updateTextEntry(input: {
@@ -1229,6 +1303,20 @@ export async function getAdminPasswordHash(): Promise<string | null> {
 export async function updateAdminPasswordHash(hash: string) {
   await queryDatabase(
     `UPDATE site_settings SET admin_password_hash = $1, updated_at = NOW() WHERE id = 1`,
+    [hash]
+  );
+}
+
+export async function getRegularAdminPasswordHash(): Promise<string | null> {
+  const result = await queryDatabase<{ regular_password_hash: string | null }>(
+    `SELECT regular_password_hash FROM site_settings WHERE id = 1`
+  );
+  return result.rows[0]?.regular_password_hash ?? null;
+}
+
+export async function updateRegularAdminPasswordHash(hash: string) {
+  await queryDatabase(
+    `UPDATE site_settings SET regular_password_hash = $1, updated_at = NOW() WHERE id = 1`,
     [hash]
   );
 }

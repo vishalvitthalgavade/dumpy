@@ -1,11 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  SHELF_RESTORE_KEY,
+  SHELF_SCROLL_KEY
+} from "@/components/BackToShelfButton";
 import { FilePreviewModal } from "@/components/FilePreviewModal";
 import {
   FileIcon,
-  MenuIcon,
   SparkIcon,
   TextIcon
 } from "@/components/Icons";
@@ -28,7 +31,32 @@ export function PublicLibraryShell({
   textAnalytics: Record<string, ContentAnalytics>;
 }) {
   const [previewFile, setPreviewFile] = useState<StoredFile | null>(null);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      const shouldRestore =
+        window.sessionStorage.getItem(SHELF_RESTORE_KEY) === "1";
+      if (!shouldRestore) return;
+      window.sessionStorage.removeItem(SHELF_RESTORE_KEY);
+      const raw = window.sessionStorage.getItem(SHELF_SCROLL_KEY);
+      const y = raw ? Number(raw) : NaN;
+      if (Number.isFinite(y) && y >= 0) {
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: y, behavior: "instant" as ScrollBehavior });
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const saveScrollPosition = () => {
+    try {
+      window.sessionStorage.setItem(SHELF_SCROLL_KEY, String(window.scrollY));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   return (
     <>
@@ -41,33 +69,11 @@ export function PublicLibraryShell({
           </div>
         </div>
 
-        <div className="topbar-right">
-          <button
-            aria-label="Toggle navigation menu"
-            className="icon-btn mobile-nav-toggle"
-            onClick={() => setMobileNavOpen((prev) => !prev)}
-            type="button"
-          >
-            <MenuIcon />
-          </button>
-        </div>
-
-        <nav
-          aria-label="Main navigation"
-          className={`nav public-nav ${mobileNavOpen ? "is-open" : ""}`}
-        >
-          <a
-            className="nav-link"
-            href="#files"
-            onClick={() => setMobileNavOpen(false)}
-          >
+        <nav aria-label="Main navigation" className="nav public-nav">
+          <a className="nav-link" href="#files">
             Files
           </a>
-          <a
-            className="nav-link"
-            href="#texts"
-            onClick={() => setMobileNavOpen(false)}
-          >
+          <a className="nav-link" href="#texts">
             Notes
           </a>
           <Link
@@ -125,7 +131,11 @@ export function PublicLibraryShell({
         </a>
       </nav>
 
-      <div className="grid">
+      <div
+        className="grid"
+        onClickCapture={saveScrollPosition}
+        onPointerDownCapture={saveScrollPosition}
+      >
         <div id="files">
           <PublicShelf
             analyticsById={fileAnalytics}

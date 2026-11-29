@@ -80,7 +80,7 @@ export function AdminTextEditForm({
           <DownloadIcon />
           Export .txt
         </button>
-        <Link className="btn" href="/admin">
+        <Link className="btn" href="/admin?section=notes">
           Back to Admin
         </Link>
       </div>

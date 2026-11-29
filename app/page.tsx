@@ -19,21 +19,19 @@ export default async function Home() {
   let files;
   let notes;
   let settings;
+  let analyticsMaps: Awaited<ReturnType<typeof getCachedAllContentAnalyticsMaps>>;
+
   try {
-    [files, notes, settings] = await Promise.all([
+    [files, notes, settings, analyticsMaps] = await Promise.all([
       getCachedFiles(),
       getCachedPublishedTextEntries(),
-      getCachedSiteSettings()
+      getCachedSiteSettings(),
+      getCachedAllContentAnalyticsMaps().catch(() => ({ files: {}, texts: {} }))
     ]);
   } catch (error) {
     console.error("[home] failed to load shelf", error);
     return <DataNotice />;
   }
-
-  const analyticsMaps = await getCachedAllContentAnalyticsMaps().catch(() => ({
-    files: {},
-    texts: {}
-  }));
 
   return (
     <main className="shell">

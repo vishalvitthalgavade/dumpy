@@ -73,7 +73,7 @@ export default async function EditFile({
           </div>
         </div>
         <nav className="nav">
-          <Link className="btn compact" href="/admin">
+          <Link className="btn compact" href="/admin?section=files">
             Admin
           </Link>
           <Link
@@ -163,7 +163,7 @@ export default async function EditFile({
               <EditIcon />
               Save Changes
             </SubmitButton>
-            <Link className="btn" href="/admin">
+            <Link className="btn" href="/admin?section=files">
               Back to Admin
             </Link>
           </div>

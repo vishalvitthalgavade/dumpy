@@ -149,8 +149,8 @@ button {
 }
 
 .topbar {
-  position: sticky;
-  top: 14px;
+  position: static;
+  top: auto;
   z-index: 20;
   display: flex;
   align-items: center;
@@ -1898,8 +1898,8 @@ body {
 }
 
 .topbar.saas-topbar {
-  position: sticky;
-  top: 12px;
+  position: static;
+  top: auto;
   z-index: 40;
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -3351,10 +3351,7 @@ body {
   .topbar.saas-topbar {
     flex-wrap: wrap;
     position: static;
-  }
-
-  .mobile-nav-toggle {
-    display: inline-flex;
+    gap: 10px;
   }
 
   .kbd-hint {
@@ -3362,16 +3359,18 @@ body {
   }
 
   .public-nav {
-    display: none;
-    width: 100%;
-    flex-direction: column;
-    align-items: stretch;
-    padding-top: 8px;
-    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-left: auto;
   }
 
-  .public-nav.is-open {
-    display: flex;
+  .public-nav .nav-link,
+  .public-nav .btn.compact {
+    padding: 6px 10px;
+    font-size: 0.84rem;
   }
 
   .spotlight-grid,
@@ -3596,4 +3595,46 @@ body {
     min-width: 36px;
     min-height: 36px;
   }
+}
+
+
+/* Hold & Drag Reordering Styles */
+.drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--field-bg);
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.drag-grip:hover {
+  border-color: var(--hover-border);
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.drag-grip:active {
+  cursor: grabbing;
+}
+
+.manage-card.is-dragging {
+  border-color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  transform: scale(1.01);
+  z-index: 5;
+}
+
+.reorder-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
 }

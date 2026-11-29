@@ -1,7 +1,7 @@
 import { del } from "@vercel/blob";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { after, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import { requireSuperAdmin } from "@/lib/auth";
 import {
   bulkDeleteFiles,
   bulkUpdateFilesCategory,
@@ -13,11 +13,11 @@ import { normalizeCategory } from "@/lib/security";
 
 export async function POST(request: Request) {
   try {
-    await requireAdmin();
+    await requireSuperAdmin();
   } catch {
     return NextResponse.json(
-      { error: "Admin session expired. Please sign in again." },
-      { status: 401 }
+      { error: "Advanced admin access required." },
+      { status: 403 }
     );
   }
 

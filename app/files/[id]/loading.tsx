@@ -12,14 +12,17 @@ export default function FileReaderLoading() {
       </div>
 
       <article className="text-document">
-        <span className="skeleton-line" style={{ display: "block", width: 220, height: 18, marginBottom: 18 }} />
-        <span className="skeleton-line" style={{ display: "block", width: "65%", height: 38, marginBottom: 22 }} />
-        <div className="reader-toolbar" style={{ minHeight: 58, marginBottom: 16 }} />
-        <div className="reader-body" style={{ minHeight: 280 }}>
-          <span className="skeleton-line" style={{ display: "block", width: "92%", height: 14, marginBottom: 12 }} />
-          <span className="skeleton-line" style={{ display: "block", width: "84%", height: 14, marginBottom: 12 }} />
-          <span className="skeleton-line" style={{ display: "block", width: "76%", height: 14, marginBottom: 12 }} />
-          <span className="skeleton-line" style={{ display: "block", width: "60%", height: 14 }} />
+        <div className="document-meta">
+          <span className="skeleton-line" style={{ width: 96, height: 16 }} />
+          <span className="skeleton-line" style={{ width: 84, height: 16 }} />
+          <span className="skeleton-line" style={{ width: 76, height: 16 }} />
+        </div>
+        <span className="skeleton-line" style={{ display: "block", width: "52%", height: 28, marginBottom: 18 }} />
+        <div className="preview-skeleton">
+          <span className="skeleton-line" style={{ width: "92%", height: 14 }} />
+          <span className="skeleton-line" style={{ width: "86%", height: 14 }} />
+          <span className="skeleton-line" style={{ width: "90%", height: 14 }} />
+          <span className="skeleton-line" style={{ width: "68%", height: 14 }} />
         </div>
       </article>
     </main>

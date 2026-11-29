@@ -5,7 +5,7 @@ import {
   getTopViewedTexts,
   type AnalyticsRange
 } from "@/lib/analytics";
-import { isAdmin } from "@/lib/auth";
+import { isSuperAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -18,8 +18,8 @@ const ALLOWED_RANGES = new Set<AnalyticsRange>([
 ]);
 
 export async function GET(request: Request) {
-  if (!(await isAdmin())) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!(await isSuperAdmin())) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const url = new URL(request.url);

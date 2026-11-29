@@ -63,7 +63,7 @@ export default async function EditText({
           </div>
         </div>
         <nav className="nav">
-          <Link className="btn compact" href="/admin">
+          <Link className="btn compact" href="/admin?section=notes">
             Admin
           </Link>
           <Link className="btn compact" href={`/texts/${entry.id}`}>

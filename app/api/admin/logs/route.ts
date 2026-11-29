@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import { requireSuperAdmin } from "@/lib/auth";
 import {
   clearAdminActivityLogs,
   deleteAdminActivityLog,
@@ -11,9 +11,9 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    await requireAdmin();
+    await requireSuperAdmin();
   } catch {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const logs = await getAdminActivityLogs(80);
@@ -22,9 +22,9 @@ export async function GET() {
 
 export async function DELETE(request: Request) {
   try {
-    await requireAdmin();
+    await requireSuperAdmin();
   } catch {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   try {

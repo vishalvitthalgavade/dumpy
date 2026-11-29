@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
+import { BackToShelfButton } from "@/components/BackToShelfButton";
 import { DataNotice } from "@/components/DataNotice";
 import { EyeIcon, TextIcon } from "@/components/Icons";
 import { RelatedResources } from "@/components/RelatedResources";
@@ -86,9 +87,7 @@ export default async function TextView({
           </div>
         </div>
         <nav className="nav">
-          <Link className="btn compact" href="/">
-            Back to shelf
-          </Link>
+          <BackToShelfButton className="btn compact" />
           <Link className="btn compact" href="/admin" prefetch={false}>
             Admin
           </Link>

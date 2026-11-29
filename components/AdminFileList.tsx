@@ -9,6 +9,7 @@ import {
   EditIcon,
   EyeIcon,
   FileIcon,
+  GripIcon,
   TrashIcon,
   UserIcon
 } from "@/components/Icons";
@@ -18,8 +19,16 @@ import { downloadTextAsFile } from "@/lib/clipboard";
 import type { StoredFile } from "@/lib/db";
 import { formatBytes, formatDate } from "@/lib/format";
 import { getFileExtension } from "@/lib/text-files";
+import { useDragReorder } from "@/lib/use-drag-reorder";
 
-type FileSort = "newest" | "oldest" | "largest" | "views" | "downloads" | "title";
+type FileSort =
+  | "custom"
+  | "newest"
+  | "oldest"
+  | "largest"
+  | "views"
+  | "downloads"
+  | "title";
 
 const EMPTY_STATS: ContentAnalytics = {
   totalViews: 0,
@@ -32,16 +41,22 @@ const EMPTY_STATS: ContentAnalytics = {
 export function AdminFileList({
   files,
   analytics,
+  canReorder = false,
+  canBulkDelete = false,
   onDeleted,
-  onBulkDeleted
+  onBulkDeleted,
+  onReordered
 }: {
   files: StoredFile[];
   analytics: Record<string, ContentAnalytics>;
+  canReorder?: boolean;
+  canBulkDelete?: boolean;
   onDeleted: (id: string) => void;
   onBulkDeleted: (ids: string[]) => void;
+  onReordered?: (reordered: StoredFile[]) => void;
 }) {
   const { toast } = useToast();
-  const [sortBy, setSortBy] = useState<FileSort>("newest");
+  const [sortBy, setSortBy] = useState<FileSort>("custom");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<
@@ -50,7 +65,10 @@ export function AdminFileList({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [previewFile, setPreviewFile] = useState<StoredFile | null>(null);
 
-  const visible = useMemo(() => {
+  const sortedFiles = useMemo(() => {
+    if (sortBy === "custom") {
+      return files;
+    }
     return [...files].sort((a, b) => {
       if (sortBy === "oldest") return a.createdAt.localeCompare(b.createdAt);
       if (sortBy === "largest") return b.sizeBytes - a.sizeBytes;
@@ -69,6 +87,42 @@ export function AdminFileList({
       return b.createdAt.localeCompare(a.createdAt);
     });
   }, [analytics, files, sortBy]);
+
+  const reorderEnabled = canReorder && sortBy === "custom" && sortedFiles.length > 1;
+
+  async function commitReorder(nextOrder: StoredFile[]) {
+    onReordered?.(nextOrder);
+    try {
+      const res = await fetch("/api/admin/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "files",
+          ids: nextOrder.map((f) => f.id)
+        })
+      });
+      if (!res.ok) {
+        throw new Error("Could not save new file order.");
+      }
+      toast("File order updated on public shelf.", "success");
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not save file order.",
+        "error"
+      );
+    }
+  }
+
+  const {
+    displayItems: visible,
+    draggingId,
+    registerCard,
+    startDrag
+  } = useDragReorder({
+    items: sortedFiles,
+    enabled: reorderEnabled,
+    onCommitOrder: commitReorder
+  });
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const allVisibleSelected =
@@ -196,6 +250,7 @@ export function AdminFileList({
           onChange={(event) => setSortBy(event.target.value as FileSort)}
           value={sortBy}
         >
+          <option value="custom">Featured order</option>
           <option value="newest">Newest</option>
           <option value="downloads">Most downloaded</option>
           <option value="views">Most viewed</option>
@@ -204,16 +259,24 @@ export function AdminFileList({
           <option value="title">Title A-Z</option>
         </select>
 
-        <button
-          className="btn compact"
-          onClick={() => handleExportSelected("csv")}
-          type="button"
-        >
-          Export CSV
-        </button>
+        {canBulkDelete ? (
+          <button
+            className="btn compact"
+            onClick={() => handleExportSelected("csv")}
+            type="button"
+          >
+            Export CSV
+          </button>
+        ) : null}
+
+        {reorderEnabled ? (
+          <span className="reorder-hint">
+            Hold grip handle &amp; drag to shuffle public shelf order
+          </span>
+        ) : null}
       </div>
 
-      {visible.length > 0 ? (
+      {canBulkDelete && visible.length > 0 ? (
         <div className="bulk-select-strip">
           <label className="checkbox-label">
             <input
@@ -259,21 +322,36 @@ export function AdminFileList({
             const downloads = Math.max(file.downloadCount, stats.downloads);
             const ext = getFileExtension(file.fileName).toUpperCase() || "FILE";
             const checked = selectedSet.has(file.id);
+            const isDragging = draggingId === file.id;
 
             return (
               <article
-                className={`manage-card ${checked ? "selected" : ""}`}
+                className={`manage-card ${checked ? "selected" : ""} ${isDragging ? "is-dragging" : ""}`}
                 key={file.id}
+                ref={registerCard(file.id)}
               >
                 <div className="manage-info">
                   <div className="manage-title-row">
-                    <input
-                      aria-label={`Select ${file.title}`}
-                      checked={checked}
-                      className="manage-checkbox"
-                      onChange={() => toggleSelect(file.id)}
-                      type="checkbox"
-                    />
+                    {reorderEnabled ? (
+                      <button
+                        aria-label={`Hold and drag to reorder ${file.title}`}
+                        className="drag-grip"
+                        onPointerDown={(event) => startDrag(file.id, event)}
+                        title="Hold & drag to reorder"
+                        type="button"
+                      >
+                        <GripIcon />
+                      </button>
+                    ) : null}
+                    {canBulkDelete ? (
+                      <input
+                        aria-label={`Select ${file.title}`}
+                        checked={checked}
+                        className="manage-checkbox"
+                        onChange={() => toggleSelect(file.id)}
+                        type="checkbox"
+                      />
+                    ) : null}
                     <div className="resource-icon file-type-icon small">
                       <FileIcon />
                     </div>
@@ -309,6 +387,20 @@ export function AdminFileList({
                   <Link
                     className="btn compact"
                     href={`/admin/files/${file.id}/edit`}
+                    onClick={() => {
+                      try {
+                        window.sessionStorage.setItem(
+                          "dumpyard_admin_scroll",
+                          String(window.scrollY)
+                        );
+                        window.sessionStorage.setItem(
+                          "dumpyard_admin_restore",
+                          "1"
+                        );
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }}
                   >
                     <EditIcon />
                     Edit

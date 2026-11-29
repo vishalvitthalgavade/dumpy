@@ -18,7 +18,7 @@ import { copyToClipboard } from "@/lib/clipboard";
 import type { TextEntry } from "@/lib/db";
 import { formatShortDate } from "@/lib/format";
 
-type SortOrder = "newest" | "oldest" | "views" | "copies" | "longest";
+type SortOrder = "custom" | "newest" | "oldest" | "views" | "copies" | "longest";
 
 const PAGE_SIZE = 12;
 export const PENDING_NOTE_STORAGE_KEY = "dumpyard_pending_note";
@@ -46,7 +46,7 @@ export function TextShelf({
   const { toast } = useToast();
   const [query, setQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("custom");
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const prefetchedRoutesRef = useRef<Set<string>>(new Set());
 
@@ -66,6 +66,10 @@ export function TextShelf({
         .toLowerCase()
         .includes(cleanQuery);
     });
+
+    if (sortOrder === "custom") {
+      return matches;
+    }
 
     const sorted = [...matches];
     if (sortOrder === "oldest") {
@@ -195,6 +199,7 @@ export function TextShelf({
           onChange={(event) => setSortOrder(event.target.value as SortOrder)}
           value={sortOrder}
         >
+          <option value="custom">Featured order</option>
           <option value="newest">Newest first</option>
           <option value="oldest">Oldest first</option>
           <option value="views">Most viewed</option>

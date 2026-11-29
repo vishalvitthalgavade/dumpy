@@ -47,9 +47,9 @@ export async function loginAction(formData: FormData) {
   }
 
   const password = String(formData.get("password") ?? "");
-  const matched = await verifyPassword(password);
+  const role = await verifyPassword(password);
 
-  if (!matched) {
+  if (!role) {
     await logAdminActivity({
       action: "login_failed",
       targetType: "auth",
@@ -60,12 +60,15 @@ export async function loginAction(formData: FormData) {
   }
 
   const settings = await getSiteSettings().catch(() => null);
-  await createAdminSession();
+  await createAdminSession(role);
   await logAdminActivity({
     action: "login",
     targetType: "auth",
-    summary: "Signed in to admin dashboard",
-    actor: settings?.adminDisplayName ?? "Admin",
+    summary:
+      role === "super"
+        ? "Signed in to advanced admin panel"
+        : "Signed in to regular admin panel",
+    actor: role === "super" ? `${settings?.adminDisplayName ?? "Admin"} (Advanced)` : "Regular Admin",
     ipHash
   });
   redirect("/admin");
@@ -213,7 +216,7 @@ export async function updateTextAction(formData: FormData) {
   revalidatePath("/admin");
   revalidatePath(`/texts/${id}`);
   revalidatePath(`/admin/texts/${id}/edit`);
-  redirect(`/admin/texts/${id}/edit?updated=1`);
+  redirect("/admin?section=notes&updated=note");
 }
 
 export async function deleteTextAction(formData: FormData) {
@@ -281,7 +284,7 @@ export async function updateFileAction(formData: FormData) {
   revalidatePath("/admin");
   revalidatePath(`/files/${id}`);
   revalidatePath(`/admin/files/${id}/edit`);
-  redirect(`/admin/files/${id}/edit?updated=1`);
+  redirect("/admin?section=files&updated=file");
 }
 
 export async function deleteFileAction(formData: FormData) {

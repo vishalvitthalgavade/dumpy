@@ -1,6 +1,8 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { cookies } from "next/headers";
-import { getAdminPasswordHash } from "@/lib/db";
+import { getRegularAdminPasswordHash } from "@/lib/db";
+
+export type AdminRole = "regular" | "super";
 
 const COOKIE_NAME = "dumpyard_admin";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
@@ -62,52 +64,93 @@ export function verifyHashedPassword(password: string, storedHash: string): bool
   return derived.length === expected.length && timingSafeEqual(derived, expected);
 }
 
-export async function isAdmin() {
+export async function getAdminRole(): Promise<AdminRole | null> {
   const cookieStore = await cookies();
   const session = cookieStore.get(COOKIE_NAME)?.value;
   if (!session) {
-    return false;
+    return null;
   }
 
-  const [expires, signature] = session.split(".");
-  if (!expires || !signature || Number(expires) < Date.now()) {
-    return false;
+  const parts = session.split(".");
+  if (parts.length !== 3) {
+    return null;
   }
 
-  return safeEqual(signature, sign(expires));
+  const [role, expires, signature] = parts;
+  if ((role !== "regular" && role !== "super") || !expires || !signature) {
+    return null;
+  }
+
+  if (Number(expires) < Date.now()) {
+    return null;
+  }
+
+  if (!safeEqual(signature, sign(`${role}:${expires}`))) {
+    return null;
+  }
+
+  return role;
+}
+
+export async function isAdmin() {
+  return (await getAdminRole()) !== null;
+}
+
+export async function isSuperAdmin() {
+  return (await getAdminRole()) === "super";
 }
 
 export async function requireAdmin() {
-  if (!(await isAdmin())) {
+  const role = await getAdminRole();
+  if (!role) {
     throw new Error("Admin access required.");
   }
+  return role;
 }
 
-export function verifyEnvPassword(password: string) {
-  const expected = process.env.ADMIN_PASSWORD;
-  if (!expected) {
-    throw new Error("ADMIN_PASSWORD is not configured.");
+export async function requireSuperAdmin() {
+  if ((await getAdminRole()) !== "super") {
+    throw new Error("Advanced admin access required.");
+  }
+}
+
+export async function verifyPassword(password: string): Promise<AdminRole | null> {
+  const clean = normalizeSecret(password);
+  if (!clean) {
+    return null;
   }
 
-  return safeEqual(normalizeSecret(password), normalizeSecret(expected));
-}
+  const superExpected = normalizeSecret(
+    process.env.SUPER_ADMIN_PASSWORD || "mahadumpy123"
+  );
+  if (safeEqual(clean, superExpected)) {
+    return "super";
+  }
 
-export async function verifyPassword(password: string): Promise<boolean> {
   try {
-    const dbHash = await getAdminPasswordHash();
-    if (dbHash) {
-      return verifyHashedPassword(password, dbHash);
+    const regularHash = await getRegularAdminPasswordHash();
+    if (regularHash) {
+      return verifyHashedPassword(clean, regularHash) ? "regular" : null;
     }
   } catch {
-    // Fall back to environment password if settings query fails during bootstrap
+    // Fall back to configured default password if settings lookup fails
   }
-  return verifyEnvPassword(password);
+
+  const regularDefault = normalizeSecret(
+    process.env.ADMIN_PASSWORD || "dumpy123"
+  );
+  if (safeEqual(clean, regularDefault)) {
+    return "regular";
+  }
+
+  return null;
 }
 
-export async function createAdminSession() {
+export async function createAdminSession(role: AdminRole = "regular") {
   const expires = String(Date.now() + SESSION_TTL_SECONDS * 1000);
+  const signature = sign(`${role}:${expires}`);
   const cookieStore = await cookies();
-  cookieStore.set(COOKIE_NAME, `${expires}.${sign(expires)}`, {
+  cookieStore.set(COOKIE_NAME, `${role}.${expires}.${signature}`, {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",

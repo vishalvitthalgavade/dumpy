@@ -8,6 +8,7 @@ import {
   DownloadIcon,
   EditIcon,
   EyeIcon,
+  GripIcon,
   TextIcon,
   TrashIcon,
   UserIcon
@@ -18,8 +19,16 @@ import { downloadTextAsFile } from "@/lib/clipboard";
 import type { NoteStatus, TextEntry } from "@/lib/db";
 import { formatDate } from "@/lib/format";
 import { countWordsAndLines } from "@/lib/text-files";
+import { useDragReorder } from "@/lib/use-drag-reorder";
 
-type NoteSort = "newest" | "oldest" | "views" | "copies" | "longest" | "title";
+type NoteSort =
+  | "custom"
+  | "newest"
+  | "oldest"
+  | "views"
+  | "copies"
+  | "longest"
+  | "title";
 
 const EMPTY_STATS: ContentAnalytics = {
   totalViews: 0,
@@ -32,25 +41,33 @@ const EMPTY_STATS: ContentAnalytics = {
 export function AdminTextList({
   texts,
   analytics,
+  canReorder = false,
   onDeleted,
-  onUpdated
+  onUpdated,
+  onReordered
 }: {
   texts: TextEntry[];
   analytics: Record<string, ContentAnalytics>;
+  canReorder?: boolean;
   onDeleted: (id: string) => void;
   onUpdated: (entry: TextEntry) => void;
+  onReordered?: (reordered: TextEntry[]) => void;
 }) {
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<"all" | NoteStatus>("all");
-  const [sortBy, setSortBy] = useState<NoteSort>("newest");
+  const [sortBy, setSortBy] = useState<NoteSort>("custom");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<TextEntry | null>(null);
 
-  const visible = useMemo(() => {
+  const sortedTexts = useMemo(() => {
     const filtered = texts.filter((entry) => {
       if (statusFilter !== "all" && entry.status !== statusFilter) return false;
       return true;
     });
+
+    if (sortBy === "custom") {
+      return filtered;
+    }
 
     return [...filtered].sort((a, b) => {
       if (sortBy === "oldest") return a.createdAt.localeCompare(b.createdAt);
@@ -70,6 +87,46 @@ export function AdminTextList({
       return b.createdAt.localeCompare(a.createdAt);
     });
   }, [analytics, sortBy, statusFilter, texts]);
+
+  const reorderEnabled =
+    canReorder &&
+    statusFilter === "all" &&
+    sortBy === "custom" &&
+    sortedTexts.length > 1;
+
+  async function commitReorder(nextOrder: TextEntry[]) {
+    onReordered?.(nextOrder);
+    try {
+      const res = await fetch("/api/admin/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "notes",
+          ids: nextOrder.map((t) => t.id)
+        })
+      });
+      if (!res.ok) {
+        throw new Error("Could not save new note order.");
+      }
+      toast("Note order updated on public shelf.", "success");
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not save note order.",
+        "error"
+      );
+    }
+  }
+
+  const {
+    displayItems: visible,
+    draggingId,
+    registerCard,
+    startDrag
+  } = useDragReorder({
+    items: sortedTexts,
+    enabled: reorderEnabled,
+    onCommitOrder: commitReorder
+  });
 
   async function handleDeleteConfirm(entry: TextEntry) {
     setBusyId(entry.id);
@@ -176,6 +233,7 @@ export function AdminTextList({
           onChange={(event) => setSortBy(event.target.value as NoteSort)}
           value={sortBy}
         >
+          <option value="custom">Featured order</option>
           <option value="newest">Newest</option>
           <option value="views">Most viewed</option>
           <option value="copies">Most copied</option>
@@ -183,6 +241,12 @@ export function AdminTextList({
           <option value="oldest">Oldest</option>
           <option value="title">Title A-Z</option>
         </select>
+
+        {reorderEnabled ? (
+          <span className="reorder-hint">
+            Hold grip handle &amp; drag to shuffle public shelf order
+          </span>
+        ) : null}
       </div>
 
       {visible.length === 0 ? (
@@ -197,11 +261,27 @@ export function AdminTextList({
             const stats = analytics[entry.id] ?? EMPTY_STATS;
             const copies = Math.max(entry.copyCount, stats.copies);
             const counts = countWordsAndLines(entry.content);
+            const isDragging = draggingId === entry.id;
 
             return (
-              <article className="manage-card" key={entry.id}>
+              <article
+                className={`manage-card ${isDragging ? "is-dragging" : ""}`}
+                key={entry.id}
+                ref={registerCard(entry.id)}
+              >
                 <div className="manage-info">
                   <div className="manage-title-row">
+                    {reorderEnabled ? (
+                      <button
+                        aria-label={`Hold and drag to reorder ${entry.title}`}
+                        className="drag-grip"
+                        onPointerDown={(event) => startDrag(entry.id, event)}
+                        title="Hold & drag to reorder"
+                        type="button"
+                      >
+                        <GripIcon />
+                      </button>
+                    ) : null}
                     <div className="resource-icon text-icon small">
                       <TextIcon />
                     </div>
@@ -241,6 +321,20 @@ export function AdminTextList({
                   <Link
                     className="btn compact"
                     href={`/admin/texts/${entry.id}/edit`}
+                    onClick={() => {
+                      try {
+                        window.sessionStorage.setItem(
+                          "dumpyard_admin_scroll",
+                          String(window.scrollY)
+                        );
+                        window.sessionStorage.setItem(
+                          "dumpyard_admin_restore",
+                          "1"
+                        );
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }}
                   >
                     <EditIcon />
                     Edit

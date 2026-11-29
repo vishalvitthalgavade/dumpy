@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useSyncExternalStore } from "react";
+import { BackToShelfButton } from "@/components/BackToShelfButton";
 import { EyeIcon, TextIcon } from "@/components/Icons";
 import { TextReader } from "@/components/TextReader";
 import {
@@ -56,9 +57,7 @@ export default function ReaderLoading() {
             </div>
           </div>
           <nav className="nav">
-            <Link className="btn" href="/">
-              Back to shelf
-            </Link>
+            <BackToShelfButton className="btn" />
             <Link className="btn" href="/admin" prefetch={false}>
               Admin
             </Link>

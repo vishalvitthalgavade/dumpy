@@ -5,7 +5,7 @@ import {
   getCachedAnalyticsSummary,
   getRecentVisitors
 } from "@/lib/analytics";
-import { isAdmin } from "@/lib/auth";
+import { isSuperAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -15,8 +15,8 @@ export async function GET(request: Request) {
 
   try {
     if (live) {
-      if (!(await isAdmin())) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      if (!(await isSuperAdmin())) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
       const [summary, maps, recentVisitors] = await Promise.all([
         getAnalyticsSummary(),

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AdminFileList } from "@/components/AdminFileList";
 import { AdminTextComposer } from "@/components/AdminTextComposer";
 import { AdminTextList } from "@/components/AdminTextList";
@@ -20,6 +20,7 @@ import {
   MenuIcon,
   RefreshIcon,
   SettingsIcon,
+  ShieldIcon,
   SparkIcon,
   TextIcon,
   TrashIcon,
@@ -34,6 +35,7 @@ import type {
   TimeSeriesPoint,
   TopContentAnalytics
 } from "@/lib/analytics";
+import type { AdminRole } from "@/lib/auth";
 import type {
   ActivityLogItem,
   SiteSettings,
@@ -44,7 +46,7 @@ import { formatBytes, formatDate } from "@/lib/format";
 
 const LIVE_POLL_MS = 5 * 1000;
 
-type AdminSection =
+export type AdminSection =
   | "visitors"
   | "notes"
   | "files"
@@ -73,6 +75,9 @@ const NAV_ITEMS: {
 ];
 
 export function AdminWorkspace({
+  role,
+  initialSection = "notes",
+  updatedNotice,
   initialFiles,
   initialTexts,
   initialLogs,
@@ -86,6 +91,9 @@ export function AdminWorkspace({
   textAnalytics: initialTextAnalytics,
   storageReady
 }: {
+  role: AdminRole;
+  initialSection?: AdminSection;
+  updatedNotice?: "note" | "file";
   initialFiles: StoredFile[];
   initialTexts: TextEntry[];
   initialLogs: ActivityLogItem[];
@@ -107,10 +115,50 @@ export function AdminWorkspace({
   textAnalytics: Record<string, ContentAnalytics>;
   storageReady: boolean;
 }) {
+  const isSuper = role === "super";
   const router = useRouter();
   const { toast } = useToast();
 
-  const [section, setSection] = useState<AdminSection>("notes");
+  const visibleNavItems = useMemo(
+    () =>
+      isSuper
+        ? NAV_ITEMS
+        : NAV_ITEMS.filter((item) => item.id === "notes" || item.id === "files"),
+    [isSuper]
+  );
+
+  const [section, setSection] = useState<AdminSection>(initialSection);
+  const handledUpdateRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      const shouldRestore =
+        window.sessionStorage.getItem("dumpyard_admin_restore") === "1";
+      if (shouldRestore) {
+        window.sessionStorage.removeItem("dumpyard_admin_restore");
+        const raw = window.sessionStorage.getItem("dumpyard_admin_scroll");
+        const y = raw ? Number(raw) : NaN;
+        if (Number.isFinite(y) && y >= 0) {
+          window.requestAnimationFrame(() => {
+            window.scrollTo({ top: y, behavior: "instant" as ScrollBehavior });
+          });
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    if (updatedNotice && !handledUpdateRef.current) {
+      handledUpdateRef.current = true;
+      toast(
+        updatedNotice === "note"
+          ? "Note updated successfully."
+          : "File updated successfully.",
+        "success"
+      );
+      window.history.replaceState(null, "", "/admin");
+    }
+  }, [toast, updatedNotice]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -157,7 +205,13 @@ export function AdminWorkspace({
   );
   const [settingsSaving, setSettingsSaving] = useState(false);
 
+  // Regular Admin password management (Advanced Admin only)
+  const [newRegularPassword, setNewRegularPassword] = useState("");
+  const [confirmRegularPassword, setConfirmRegularPassword] = useState("");
+  const [regularPwSaving, setRegularPwSaving] = useState(false);
+
   useEffect(() => {
+    if (!isSuper) return;
     let active = true;
 
     async function refreshLive() {
@@ -187,7 +241,7 @@ export function AdminWorkspace({
       window.clearInterval(interval);
       window.removeEventListener("focus", refreshLive);
     };
-  }, []);
+  }, [isSuper]);
 
   const totalStorageBytes = useMemo(
     () => files.reduce((sum, f) => sum + Number(f.sizeBytes || 0), 0),
@@ -217,6 +271,7 @@ export function AdminWorkspace({
   }, [logActionFilter, logs]);
 
   async function refreshLogs() {
+    if (!isSuper) return;
     setLogsLoading(true);
     try {
       const res = await fetch("/api/admin/logs", { cache: "no-store" });
@@ -346,7 +401,54 @@ export function AdminWorkspace({
     }
   }
 
+  async function handleUpdateRegularPassword(event: React.FormEvent) {
+    event.preventDefault();
+    if (!isSuper) return;
+    const trimmed = newRegularPassword.trim();
+    if (trimmed.length < 4) {
+      toast("Password must be at least 4 characters.", "error");
+      return;
+    }
+    if (trimmed !== confirmRegularPassword.trim()) {
+      toast("Passwords do not match.", "error");
+      return;
+    }
+
+    setRegularPwSaving(true);
+    try {
+      const res = await fetch("/api/admin/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ regularPassword: trimmed })
+      });
+      const data = (await res.json().catch(() => null)) as {
+        message?: string;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        throw new Error(data?.error || "Could not update regular admin password.");
+      }
+      setNewRegularPassword("");
+      setConfirmRegularPassword("");
+      toast(
+        data?.message || "Regular admin password updated successfully.",
+        "success"
+      );
+      refreshLogs();
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : "Could not update regular admin password.",
+        "error"
+      );
+    } finally {
+      setRegularPwSaving(false);
+    }
+  }
+
   function handleSelectSection(next: AdminSection) {
+    if (!isSuper && next !== "notes" && next !== "files") return;
     setSection(next);
     setMobileNavOpen(false);
   }
@@ -363,13 +465,17 @@ export function AdminWorkspace({
         >
           <MenuIcon />
           <span>
-            {NAV_ITEMS.find((item) => item.id === section)?.label ?? "Menu"}
+            {visibleNavItems.find((item) => item.id === section)?.label ?? "Menu"}
           </span>
         </button>
-        <div className="live-pill">
-          <span className="live-dot" />
-          <strong>{summary.activeVisitors}</strong> active now
-        </div>
+        {isSuper ? (
+          <div className="live-pill">
+            <span className="live-dot" />
+            <strong>{summary.activeVisitors}</strong> active now
+          </div>
+        ) : (
+          <span className="pill-stat">Regular Admin</span>
+        )}
       </div>
 
       {mobileNavOpen ? (
@@ -390,8 +496,14 @@ export function AdminWorkspace({
             </span>
             {!sidebarCollapsed ? (
               <div className="sidebar-profile-meta">
-                <strong>{settings.adminDisplayName}</strong>
-                <span>{settings.adminEmail || "Library Administrator"}</span>
+                <strong>
+                  {isSuper ? settings.adminDisplayName : "Regular Admin"}
+                </strong>
+                <span>
+                  {isSuper
+                    ? settings.adminEmail || "Advanced Admin"
+                    : "Files & Notes access"}
+                </span>
               </div>
             ) : null}
           </div>
@@ -414,7 +526,7 @@ export function AdminWorkspace({
         </div>
 
         <nav className="sidebar-nav">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const badge =
               item.id === "files"
                 ? files.length
@@ -508,6 +620,8 @@ export function AdminWorkspace({
               </div>
               <AdminFileList
                 analytics={fileAnalytics}
+                canBulkDelete={isSuper}
+                canReorder={isSuper}
                 files={files}
                 onBulkDeleted={(ids) => {
                   const idSet = new Set(ids);
@@ -516,6 +630,10 @@ export function AdminWorkspace({
                 }}
                 onDeleted={(deletedId) => {
                   setFiles((prev) => prev.filter((f) => f.id !== deletedId));
+                  refreshLogs();
+                }}
+                onReordered={(reordered) => {
+                  setFiles(reordered);
                   refreshLogs();
                 }}
               />
@@ -565,8 +683,13 @@ export function AdminWorkspace({
               </div>
               <AdminTextList
                 analytics={textAnalytics}
+                canReorder={isSuper}
                 onDeleted={(deletedId) => {
                   setTexts((prev) => prev.filter((t) => t.id !== deletedId));
+                  refreshLogs();
+                }}
+                onReordered={(reordered) => {
+                  setTexts(reordered);
                   refreshLogs();
                 }}
                 onUpdated={(updated) => {
@@ -581,7 +704,7 @@ export function AdminWorkspace({
           </section>
         ) : null}
 
-        {section === "visitors" ? (
+        {isSuper && section === "visitors" ? (
           <section className="admin-section-stack">
             <div className="admin-section-header">
               <div>
@@ -744,7 +867,7 @@ export function AdminWorkspace({
           </section>
         ) : null}
 
-        {section === "logs" ? (
+        {isSuper && section === "logs" ? (
           <section className="admin-section-stack">
             <div className="admin-section-header">
               <div>
@@ -836,7 +959,7 @@ export function AdminWorkspace({
           </section>
         ) : null}
 
-        {section === "storage" ? (
+        {isSuper && section === "storage" ? (
           <section className="admin-section-stack">
             <div className="admin-section-header">
               <div>
@@ -892,7 +1015,7 @@ export function AdminWorkspace({
           </section>
         ) : null}
 
-        {section === "settings" ? (
+        {isSuper && section === "settings" ? (
           <section className="admin-section-stack">
             <div className="admin-section-header">
               <div>
@@ -901,144 +1024,205 @@ export function AdminWorkspace({
               </div>
             </div>
 
-            <section className="panel settings-panel">
-              <div className="panel-heading">
-                <div className="resource-icon">
-                  <SettingsIcon />
-                </div>
-                <div>
-                  <p className="kicker">Branding, Limits &amp; Profile</p>
-                  <h3>Site &amp; upload configuration</h3>
-                </div>
-              </div>
-
-              <form className="form" onSubmit={handleSaveSettings}>
-                <div className="form-grid-2">
-                  <label className="field">
-                    <span>Website Title</span>
-                    <input
-                      className="input"
-                      onChange={(e) => setSiteTitle(e.target.value)}
-                      required
-                      type="text"
-                      value={siteTitle}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>Tagline</span>
-                    <input
-                      className="input"
-                      onChange={(e) => setSiteTagline(e.target.value)}
-                      type="text"
-                      value={siteTagline}
-                    />
-                  </label>
+            <div className="taxonomy-grid">
+              <section className="panel">
+                <div className="panel-heading">
+                  <div className="resource-icon">
+                    <SettingsIcon />
+                  </div>
+                  <div>
+                    <p className="kicker">Branding, Limits &amp; Profile</p>
+                    <h3>Site &amp; upload configuration</h3>
+                  </div>
                 </div>
 
-                <div className="form-grid-2">
+                <form className="form" onSubmit={handleSaveSettings}>
+                  <div className="form-grid-2">
+                    <label className="field">
+                      <span>Website Title</span>
+                      <input
+                        className="input"
+                        onChange={(e) => setSiteTitle(e.target.value)}
+                        required
+                        type="text"
+                        value={siteTitle}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Tagline</span>
+                      <input
+                        className="input"
+                        onChange={(e) => setSiteTagline(e.target.value)}
+                        type="text"
+                        value={siteTagline}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="form-grid-2">
+                    <label className="field">
+                      <span>Hero Eyebrow</span>
+                      <input
+                        className="input"
+                        onChange={(e) => setHeroEyebrow(e.target.value)}
+                        type="text"
+                        value={heroEyebrow}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Default Theme</span>
+                      <select
+                        className="input"
+                        onChange={(e) =>
+                          setDefaultTheme(
+                            e.target.value === "light" ? "light" : "dark"
+                          )
+                        }
+                        value={defaultTheme}
+                      >
+                        <option value="dark">Obsidian Dark (Default)</option>
+                        <option value="light">Clean Light</option>
+                      </select>
+                    </label>
+                  </div>
+
                   <label className="field">
-                    <span>Hero Eyebrow</span>
+                    <span>Hero Heading</span>
                     <input
                       className="input"
-                      onChange={(e) => setHeroEyebrow(e.target.value)}
+                      onChange={(e) => setHeroHeading(e.target.value)}
                       type="text"
-                      value={heroEyebrow}
+                      value={heroHeading}
                     />
                   </label>
+
                   <label className="field">
-                    <span>Default Theme</span>
-                    <select
-                      className="input"
-                      onChange={(e) =>
-                        setDefaultTheme(
-                          e.target.value === "light" ? "light" : "dark"
-                        )
-                      }
-                      value={defaultTheme}
+                    <span>Hero Description</span>
+                    <textarea
+                      className="textarea"
+                      onChange={(e) => setHeroDescription(e.target.value)}
+                      style={{ minHeight: 88 }}
+                      value={heroDescription}
+                    />
+                  </label>
+
+                  <div className="form-grid-2">
+                    <label className="field">
+                      <span>Admin Display Name</span>
+                      <input
+                        className="input"
+                        onChange={(e) => setAdminDisplayName(e.target.value)}
+                        type="text"
+                        value={adminDisplayName}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Admin Contact Email</span>
+                      <input
+                        className="input"
+                        onChange={(e) => setAdminEmail(e.target.value)}
+                        placeholder="admin@example.com"
+                        type="email"
+                        value={adminEmail}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="form-grid-2">
+                    <label className="field">
+                      <span>Max Upload Limit (MB)</span>
+                      <input
+                        className="input"
+                        max={200}
+                        min={1}
+                        onChange={(e) => setMaxUploadMb(e.target.value)}
+                        type="number"
+                        value={maxUploadMb}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Allowed Extensions (* or comma list)</span>
+                      <input
+                        className="input"
+                        onChange={(e) => setAllowedExtText(e.target.value)}
+                        placeholder="* or pdf, txt, md, png, jpg, zip"
+                        type="text"
+                        value={allowedExtText}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="form-actions">
+                    <button
+                      className="btn primary"
+                      disabled={settingsSaving}
+                      type="submit"
                     >
-                      <option value="dark">Obsidian Dark (Default)</option>
-                      <option value="light">Clean Light</option>
-                    </select>
-                  </label>
+                      {settingsSaving ? "Saving..." : "Save Settings"}
+                    </button>
+                  </div>
+                </form>
+              </section>
+
+              <section className="panel">
+                <div className="panel-heading">
+                  <div className="resource-icon">
+                    <ShieldIcon />
+                  </div>
+                  <div>
+                    <p className="kicker">Access Control</p>
+                    <h3>Regular admin password</h3>
+                  </div>
                 </div>
 
-                <label className="field">
-                  <span>Hero Heading</span>
-                  <input
-                    className="input"
-                    onChange={(e) => setHeroHeading(e.target.value)}
-                    type="text"
-                    value={heroHeading}
-                  />
-                </label>
+                <p className="muted" style={{ marginBottom: 14 }}>
+                  Update the password used by Regular Admin (Notes &amp; Files
+                  only). Advanced Admin access remains separate.
+                </p>
 
-                <label className="field">
-                  <span>Hero Description</span>
-                  <textarea
-                    className="textarea"
-                    onChange={(e) => setHeroDescription(e.target.value)}
-                    style={{ minHeight: 88 }}
-                    value={heroDescription}
-                  />
-                </label>
-
-                <div className="form-grid-2">
+                <form className="form" onSubmit={handleUpdateRegularPassword}>
                   <label className="field">
-                    <span>Admin Display Name</span>
+                    <span>New Regular Admin Password</span>
                     <input
+                      autoComplete="new-password"
                       className="input"
-                      onChange={(e) => setAdminDisplayName(e.target.value)}
-                      type="text"
-                      value={adminDisplayName}
+                      minLength={4}
+                      onChange={(e) => setNewRegularPassword(e.target.value)}
+                      placeholder="Minimum 4 characters"
+                      required
+                      type="password"
+                      value={newRegularPassword}
                     />
                   </label>
                   <label className="field">
-                    <span>Admin Contact Email</span>
+                    <span>Confirm New Password</span>
                     <input
+                      autoComplete="new-password"
                       className="input"
-                      onChange={(e) => setAdminEmail(e.target.value)}
-                      placeholder="admin@example.com"
-                      type="email"
-                      value={adminEmail}
+                      minLength={4}
+                      onChange={(e) =>
+                        setConfirmRegularPassword(e.target.value)
+                      }
+                      placeholder="Re-enter new password"
+                      required
+                      type="password"
+                      value={confirmRegularPassword}
                     />
                   </label>
-                </div>
-
-                <div className="form-grid-2">
-                  <label className="field">
-                    <span>Max Upload Limit (MB)</span>
-                    <input
-                      className="input"
-                      max={200}
-                      min={1}
-                      onChange={(e) => setMaxUploadMb(e.target.value)}
-                      type="number"
-                      value={maxUploadMb}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>Allowed Extensions (* or comma list)</span>
-                    <input
-                      className="input"
-                      onChange={(e) => setAllowedExtText(e.target.value)}
-                      placeholder="* or pdf, txt, md, png, jpg, zip"
-                      type="text"
-                      value={allowedExtText}
-                    />
-                  </label>
-                </div>
-
-                <div className="form-actions">
-                  <button
-                    className="btn primary"
-                    disabled={settingsSaving}
-                    type="submit"
-                  >
-                    {settingsSaving ? "Saving..." : "Save Settings"}
-                  </button>
-                </div>
-              </form>
-            </section>
+                  <div className="form-actions">
+                    <button
+                      className="btn primary"
+                      disabled={regularPwSaving}
+                      type="submit"
+                    >
+                      {regularPwSaving
+                        ? "Updating..."
+                        : "Update Regular Password"}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            </div>
           </section>
         ) : null}
       </div>

@@ -51,10 +51,13 @@ await pool.query(`
   ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'General';
   ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
   ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS download_count INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
   CREATE INDEX IF NOT EXISTS stored_files_created_at_idx
     ON stored_files (created_at);
+  CREATE INDEX IF NOT EXISTS stored_files_sort_order_idx
+    ON stored_files (sort_order ASC, created_at DESC);
   CREATE INDEX IF NOT EXISTS stored_files_category_idx
     ON stored_files (category);
 
@@ -88,9 +91,12 @@ await pool.query(`
   ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
   ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'published';
   ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS copy_count INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
 
   CREATE INDEX IF NOT EXISTS text_entries_created_at_idx
     ON text_entries (created_at DESC);
+  CREATE INDEX IF NOT EXISTS text_entries_sort_order_idx
+    ON text_entries (sort_order ASC, created_at DESC);
   CREATE INDEX IF NOT EXISTS text_entries_status_idx
     ON text_entries (status);
   CREATE INDEX IF NOT EXISTS text_entries_category_idx
@@ -138,12 +144,15 @@ await pool.query(`
     admin_display_name TEXT NOT NULL DEFAULT 'Admin',
     admin_email TEXT NOT NULL DEFAULT '',
     admin_password_hash TEXT,
+    regular_password_hash TEXT,
     max_upload_mb INTEGER NOT NULL DEFAULT 10,
     allowed_extensions TEXT[] NOT NULL DEFAULT '{}',
     default_theme TEXT NOT NULL DEFAULT 'dark',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT one_site_settings CHECK (id = 1)
   );
+
+  ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS regular_password_hash TEXT;
 
   INSERT INTO site_settings (id)
   VALUES (1)
