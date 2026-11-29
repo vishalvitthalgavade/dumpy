@@ -6,7 +6,7 @@ import { DataNotice } from "@/components/DataNotice";
 import { EditIcon, EyeIcon, TextIcon, UserIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SubmitButton } from "@/components/SubmitButton";
-import { getContentAnalytics, getTextAnalyticsPaths } from "@/lib/analytics";
+import { getCachedTextAnalytics } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
 import { getTextEntry, isValidUuid } from "@/lib/db";
@@ -36,8 +36,15 @@ export default async function EditText({
     notFound();
   }
 
-  const { updated, error } = await searchParams;
-  const entry = await getTextEntry(id).catch(() => undefined);
+  const [{ updated, error }, entry, analytics] = await Promise.all([
+    searchParams,
+    getTextEntry(id).catch(() => undefined),
+    getCachedTextAnalytics(id).catch(() => ({
+      totalViews: 0,
+      uniqueViews: 0,
+      lastViewed: null
+    }))
+  ]);
 
   if (entry === undefined) {
     return <DataNotice />;
@@ -47,14 +54,7 @@ export default async function EditText({
     notFound();
   }
 
-  const [stats, analytics] = await Promise.all([
-    Promise.resolve(countWordsAndLines(entry.content)),
-    getContentAnalytics(getTextAnalyticsPaths(entry.id)).catch(() => ({
-      totalViews: 0,
-      uniqueViews: 0,
-      lastViewed: null
-    }))
-  ]);
+  const stats = countWordsAndLines(entry.content);
 
   return (
     <main className="shell">

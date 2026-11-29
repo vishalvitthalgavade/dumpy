@@ -1,4 +1,91 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useSyncExternalStore } from "react";
+import { EyeIcon, TextIcon } from "@/components/Icons";
+import { TextReader } from "@/components/TextReader";
+import {
+  PENDING_NOTE_STORAGE_KEY,
+  type PendingNotePayload
+} from "@/components/TextShelf";
+import { formatShortDate } from "@/lib/format";
+
+let cachedRaw: string | null = null;
+let cachedParsed: PendingNotePayload | null = null;
+
+function readPendingNote(id: string | undefined): PendingNotePayload | null {
+  if (typeof window === "undefined" || !id) {
+    return null;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_NOTE_STORAGE_KEY);
+    if (!raw) return null;
+    if (raw !== cachedRaw) {
+      cachedRaw = raw;
+      cachedParsed = JSON.parse(raw) as PendingNotePayload;
+    }
+    return cachedParsed?.id === id ? cachedParsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ReaderLoading() {
+  const params = useParams<{ id?: string }>();
+  const id = typeof params?.id === "string" ? params.id : undefined;
+
+  const pendingNote = useSyncExternalStore(
+    () => () => undefined,
+    () => readPendingNote(id),
+    () => null
+  );
+
+  if (pendingNote) {
+    const safeName = `${pendingNote.title.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").replace(/\s+/g, "-").slice(0, 60) || "note"}.txt`;
+
+    return (
+      <main className="shell">
+        <header className="topbar">
+          <div className="brand">
+            <div className="mark">D</div>
+            <div>
+              <h1>Dumpyard</h1>
+              <p>{formatShortDate(pendingNote.createdAt)}</p>
+            </div>
+          </div>
+          <nav className="nav">
+            <Link className="btn" href="/">
+              Back to shelf
+            </Link>
+            <Link className="btn" href="/admin" prefetch={false}>
+              Admin
+            </Link>
+          </nav>
+        </header>
+
+        <article className="text-document">
+          <div className="document-meta">
+            <div className="resource-icon text-icon">
+              <TextIcon />
+            </div>
+            <span>Saved {formatShortDate(pendingNote.createdAt)}</span>
+            <span>{pendingNote.characterCount.toLocaleString()} chars</span>
+            <span>
+              <EyeIcon /> {pendingNote.views} views
+            </span>
+          </div>
+          <h2>{pendingNote.title}</h2>
+          <TextReader
+            content={pendingNote.content}
+            downloadFileName={safeName}
+            sharePath={`/texts/${pendingNote.id}`}
+          />
+        </article>
+      </main>
+    );
+  }
+
   return (
     <main className="shell" aria-busy="true" aria-live="polite">
       <p className="sr-only">Loading content...</p>

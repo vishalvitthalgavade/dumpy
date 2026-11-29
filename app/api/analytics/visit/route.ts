@@ -1,3 +1,4 @@
+import { revalidateTag } from "next/cache";
 import { after, NextResponse } from "next/server";
 import {
   prepareVisitorContext,
@@ -7,8 +8,12 @@ import {
 } from "@/lib/analytics";
 
 export async function POST(request: Request) {
-  const { path } = (await request.json().catch(() => ({}))) as { path?: string };
-  const cleanPath = path?.slice(0, 300) || "/";
+  const body = (await request.json().catch(() => ({}))) as {
+    path?: string;
+    heartbeat?: boolean;
+  };
+  const cleanPath = body.path?.slice(0, 300) || "/";
+  const heartbeat = Boolean(body.heartbeat);
 
   let context: Awaited<ReturnType<typeof prepareVisitorContext>> | null = null;
   try {
@@ -16,7 +21,10 @@ export async function POST(request: Request) {
     after(async () => {
       try {
         if (context) {
-          await recordPreparedVisit(context);
+          await recordPreparedVisit(context, { heartbeat });
+          if (!heartbeat) {
+            revalidateTag("analytics", { expire: 0 });
+          }
         }
       } catch (error) {
         console.error("[analytics] visit tracking failed", error);

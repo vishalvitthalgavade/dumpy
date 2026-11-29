@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminFileList } from "@/components/AdminFileList";
 import { AdminTextComposer } from "@/components/AdminTextComposer";
 import { AdminTextList } from "@/components/AdminTextList";
@@ -11,10 +11,15 @@ import type { AnalyticsSummary, ContentAnalytics } from "@/lib/analytics";
 import type { StoredFile, TextEntry } from "@/lib/db";
 import { formatBytes } from "@/lib/format";
 
+type LiveAnalyticsPayload = {
+  summary: AnalyticsSummary;
+  fileAnalytics: Record<string, ContentAnalytics>;
+  textAnalytics: Record<string, ContentAnalytics>;
+};
+
 export function AdminWorkspace({
   initialFiles,
   initialTexts,
-  initialStorageBytes,
   summary,
   fileAnalytics,
   textAnalytics,
@@ -22,7 +27,6 @@ export function AdminWorkspace({
 }: {
   initialFiles: StoredFile[];
   initialTexts: TextEntry[];
-  initialStorageBytes: number;
   summary: AnalyticsSummary;
   fileAnalytics: Record<string, ContentAnalytics>;
   textAnalytics: Record<string, ContentAnalytics>;
@@ -47,6 +51,53 @@ export function AdminWorkspace({
   );
   const [textDeleteError, setTextDeleteError] = useState("");
 
+  const [liveAnalytics, setLiveAnalytics] = useState<LiveAnalyticsPayload | null>(
+    null
+  );
+  const [refreshingStats, setRefreshingStats] = useState(false);
+
+  const refreshLiveAnalytics = useCallback(async () => {
+    setRefreshingStats(true);
+    try {
+      const response = await fetch("/api/analytics/overview?live=1", {
+        cache: "no-store"
+      });
+      if (!response.ok) return;
+      const data = (await response.json()) as LiveAnalyticsPayload;
+      if (data?.summary) {
+        setLiveAnalytics(data);
+      }
+    } catch {
+      // Ignore transient poll errors
+    } finally {
+      setRefreshingStats(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshLiveAnalytics();
+      }
+    }, 15000);
+
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void refreshLiveAnalytics();
+      }
+    }
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [refreshLiveAnalytics]);
+
+  const activeSummary = liveAnalytics?.summary ?? summary;
+  const activeFileAnalytics = liveAnalytics?.fileAnalytics ?? fileAnalytics;
+  const activeTextAnalytics = liveAnalytics?.textAnalytics ?? textAnalytics;
+
   const files = useMemo(() => {
     const initialIds = new Set(initialFiles.map((file) => file.id));
     const pendingNew = addedFiles.filter((file) => !initialIds.has(file.id));
@@ -63,36 +114,30 @@ export function AdminWorkspace({
     );
   }, [addedTexts, initialTexts, deletedTextIds]);
 
-  const liveStorageBytes = useMemo(() => {
-    const initialIds = new Set(initialFiles.map((file) => file.id));
-    const addedBytes = addedFiles
-      .filter((file) => !initialIds.has(file.id))
-      .reduce((sum, file) => sum + file.sizeBytes, 0);
-    const removedBytes = initialFiles
-      .filter((file) => deletedFileIds.has(file.id))
-      .reduce((sum, file) => sum + file.sizeBytes, 0);
-    return Math.max(0, initialStorageBytes + addedBytes - removedBytes);
-  }, [initialFiles, addedFiles, deletedFileIds, initialStorageBytes]);
+  const liveStorageBytes = useMemo(
+    () => files.reduce((sum, file) => sum + file.sizeBytes, 0),
+    [files]
+  );
 
   const topFiles = useMemo(() => {
     return [...files]
       .sort(
         (a, b) =>
-          (fileAnalytics[b.id]?.totalViews ?? 0) -
-          (fileAnalytics[a.id]?.totalViews ?? 0)
+          (activeFileAnalytics[b.id]?.totalViews ?? 0) -
+          (activeFileAnalytics[a.id]?.totalViews ?? 0)
       )
       .slice(0, 5);
-  }, [files, fileAnalytics]);
+  }, [files, activeFileAnalytics]);
 
   const topTexts = useMemo(() => {
     return [...texts]
       .sort(
         (a, b) =>
-          (textAnalytics[b.id]?.totalViews ?? 0) -
-          (textAnalytics[a.id]?.totalViews ?? 0)
+          (activeTextAnalytics[b.id]?.totalViews ?? 0) -
+          (activeTextAnalytics[a.id]?.totalViews ?? 0)
       )
       .slice(0, 5);
-  }, [texts, textAnalytics]);
+  }, [texts, activeTextAnalytics]);
 
   async function handleDeleteFile(id: string) {
     setFileDeleteError("");
@@ -169,7 +214,7 @@ export function AdminWorkspace({
           <p className="kicker">Control room</p>
           <h2>Manage your shelf</h2>
           <p className="muted">
-            Upload files, publish text notes, and track how visitors use your library.
+            Upload files, publish text notes, and track live visitor activity.
           </p>
         </div>
         <div className="admin-hero-badge">
@@ -178,24 +223,40 @@ export function AdminWorkspace({
         </div>
       </section>
 
-      <section className="analytics-grid" aria-label="Traffic overview">
-        {(
-          [
-            ["Visitors", summary.totalVisitors],
-            ["Today", summary.todayVisitors],
-            ["Active now", summary.activeVisitors],
-            ["Content views", summary.uniqueContentViews],
-            ["Page views", summary.pageViews]
-          ] as const
-        ).map(([label, value], index) => (
-          <div
-            className={`stat-card ${index === 4 ? "stat-card-span-mobile" : ""}`}
-            key={label}
+      <section className="analytics-section" aria-label="Traffic overview">
+        <div className="analytics-header">
+          <span className="live-indicator">
+            <span className="live-dot" aria-hidden="true" />
+            Live analytics
+          </span>
+          <button
+            className="btn compact ghost"
+            disabled={refreshingStats}
+            onClick={() => void refreshLiveAnalytics()}
+            type="button"
           >
-            <span>{label}</span>
-            <strong>{value}</strong>
-          </div>
-        ))}
+            {refreshingStats ? "Refreshing…" : "Refresh stats"}
+          </button>
+        </div>
+        <div className="analytics-grid">
+          {(
+            [
+              ["Visitors", activeSummary.totalVisitors],
+              ["Today", activeSummary.todayVisitors],
+              ["Active now", activeSummary.activeVisitors],
+              ["Content views", activeSummary.uniqueContentViews],
+              ["Page views", activeSummary.pageViews]
+            ] as const
+          ).map(([label, value], index) => (
+            <div
+              className={`stat-card ${index === 4 ? "stat-card-span-mobile" : ""}`}
+              key={label}
+            >
+              <span>{label}</span>
+              <strong>{value}</strong>
+            </div>
+          ))}
+        </div>
       </section>
 
       <nav className="quick-jump-bar admin-jump-bar" aria-label="Admin sections">
@@ -244,7 +305,7 @@ export function AdminWorkspace({
       </div>
 
       <AdminFileList
-        analyticsById={fileAnalytics}
+        analyticsById={activeFileAnalytics}
         deleteError={fileDeleteError}
         deletingIds={deletingFileIds}
         files={files}
@@ -252,7 +313,7 @@ export function AdminWorkspace({
       />
 
       <AdminTextList
-        analyticsById={textAnalytics}
+        analyticsById={activeTextAnalytics}
         deleteError={textDeleteError}
         deletingIds={deletingTextIds}
         entries={texts}
@@ -288,7 +349,7 @@ export function AdminWorkspace({
                       {item.title}
                     </Link>
                     <span className="count-badge">
-                      {fileAnalytics[item.id]?.totalViews ?? 0} views
+                      {activeFileAnalytics[item.id]?.totalViews ?? 0} views
                     </span>
                   </li>
                 ))}
@@ -317,7 +378,7 @@ export function AdminWorkspace({
                       {item.title}
                     </Link>
                     <span className="count-badge">
-                      {textAnalytics[item.id]?.totalViews ?? 0} views
+                      {activeTextAnalytics[item.id]?.totalViews ?? 0} views
                     </span>
                   </li>
                 ))}

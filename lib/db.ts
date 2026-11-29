@@ -586,29 +586,56 @@ export async function deleteTextEntry(id: string) {
 export const getCachedFiles = unstable_cache(
   async () => getFiles(),
   ["dumpyard-files"],
-  { revalidate: 60, tags: ["files"] }
+  { revalidate: 120, tags: ["files"] }
 );
 
 export const getCachedTextEntries = unstable_cache(
   async () => getTextEntries(),
   ["dumpyard-texts"],
-  { revalidate: 60, tags: ["texts"] }
+  { revalidate: 120, tags: ["texts"] }
 );
 
 export const getCachedTotalStorageBytes = unstable_cache(
   async () => getTotalStorageBytes(),
   ["dumpyard-storage-bytes"],
-  { revalidate: 60, tags: ["files"] }
+  { revalidate: 120, tags: ["files"] }
 );
 
 export const getCachedFileMeta = unstable_cache(
   async (id: string) => getFileMeta(id),
   ["dumpyard-file-meta"],
-  { revalidate: 60, tags: ["files"] }
+  { revalidate: 120, tags: ["files"] }
 );
 
 export const getCachedTextEntry = unstable_cache(
   async (id: string) => getTextEntry(id),
   ["dumpyard-text-entry"],
-  { revalidate: 60, tags: ["texts"] }
+  { revalidate: 120, tags: ["texts"] }
+);
+
+export const getCachedFileTextContent = unstable_cache(
+  async (id: string): Promise<string | null> => {
+    const fileRecord = await getFile(id);
+    if (!fileRecord) {
+      return null;
+    }
+    if (fileRecord.data) {
+      return fileRecord.data.toString("utf8");
+    }
+    if (fileRecord.blob_url) {
+      try {
+        const res = await fetch(fileRecord.blob_url, {
+          signal: AbortSignal.timeout(15000)
+        });
+        if (res.ok) {
+          return await res.text();
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  },
+  ["dumpyard-file-text-content"],
+  { revalidate: 300, tags: ["files"] }
 );

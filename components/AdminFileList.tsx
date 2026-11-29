@@ -157,6 +157,8 @@ export function AdminFileList({
                     <span>Uploaded {formatDate(file.createdAt)}</span>
                     <span>
                       <EyeIcon /> {analyticsById[file.id]?.totalViews ?? 0} views
+                      {" · "}
+                      {analyticsById[file.id]?.uniqueViews ?? 0} unique
                     </span>
                   </div>
                 </div>

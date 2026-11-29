@@ -4,10 +4,7 @@ import { DataNotice } from "@/components/DataNotice";
 import { PublicShelf } from "@/components/PublicShelf";
 import { SetupNotice } from "@/components/SetupNotice";
 import { TextShelf } from "@/components/TextShelf";
-import {
-  getCachedFileAnalyticsMap,
-  getCachedTextAnalyticsMap
-} from "@/lib/analytics";
+import { getCachedAllContentAnalyticsMaps } from "@/lib/analytics";
 import { getMissingConfig } from "@/lib/config";
 import { getCachedFiles, getCachedTextEntries } from "@/lib/db";
 
@@ -19,20 +16,22 @@ export default async function Home() {
 
   let files;
   let texts;
+  let analyticsMaps: {
+    files: Record<string, { totalViews: number; uniqueViews: number; lastViewed: string | null }>;
+    texts: Record<string, { totalViews: number; uniqueViews: number; lastViewed: string | null }>;
+  } = { files: {}, texts: {} };
   try {
-    [files, texts] = await Promise.all([
+    [files, texts, analyticsMaps] = await Promise.all([
       getCachedFiles(),
-      getCachedTextEntries()
+      getCachedTextEntries(),
+      getCachedAllContentAnalyticsMaps().catch(() => ({ files: {}, texts: {} }))
     ]);
   } catch (error) {
     console.error("[home] failed to load shelf", error);
     return <DataNotice />;
   }
 
-  const [fileAnalytics, textAnalytics] = await Promise.all([
-    getCachedFileAnalyticsMap().catch(() => ({})),
-    getCachedTextAnalyticsMap().catch(() => ({}))
-  ]);
+  const { files: fileAnalytics, texts: textAnalytics } = analyticsMaps;
 
   return (
     <main className="shell">

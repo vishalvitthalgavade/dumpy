@@ -1,10 +1,40 @@
 import { NextResponse } from "next/server";
-import { getCachedAnalyticsSummary } from "@/lib/analytics";
+import {
+  getAllContentAnalyticsMaps,
+  getAnalyticsSummary,
+  getCachedAnalyticsSummary
+} from "@/lib/analytics";
+import { isAdmin } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const live = url.searchParams.get("live") === "1";
+
   try {
+    if (live) {
+      if (!(await isAdmin())) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      const [summary, maps] = await Promise.all([
+        getAnalyticsSummary(),
+        getAllContentAnalyticsMaps()
+      ]);
+      return NextResponse.json(
+        {
+          summary,
+          fileAnalytics: maps.files,
+          textAnalytics: maps.texts
+        },
+        {
+          headers: {
+            "Cache-Control": "no-store"
+          }
+        }
+      );
+    }
+
     const summary = await getCachedAnalyticsSummary();
     return NextResponse.json(summary, {
       headers: {

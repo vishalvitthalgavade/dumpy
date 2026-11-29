@@ -5,7 +5,7 @@ import { DataNotice } from "@/components/DataNotice";
 import { DownloadIcon, EditIcon, EyeIcon, FileIcon, UserIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SubmitButton } from "@/components/SubmitButton";
-import { getContentAnalytics, getFileAnalyticsPaths } from "@/lib/analytics";
+import { getCachedFileAnalytics } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
 import { getFileMeta, isValidUuid } from "@/lib/db";
@@ -35,8 +35,15 @@ export default async function EditFile({
     notFound();
   }
 
-  const { updated, error } = await searchParams;
-  const file = await getFileMeta(id).catch(() => undefined);
+  const [{ updated, error }, file, analytics] = await Promise.all([
+    searchParams,
+    getFileMeta(id).catch(() => undefined),
+    getCachedFileAnalytics(id).catch(() => ({
+      totalViews: 0,
+      uniqueViews: 0,
+      lastViewed: null
+    }))
+  ]);
 
   if (file === undefined) {
     return <DataNotice />;
@@ -46,9 +53,6 @@ export default async function EditFile({
     notFound();
   }
 
-  const analytics = await getContentAnalytics(getFileAnalyticsPaths(file.id)).catch(
-    () => ({ totalViews: 0, uniqueViews: 0, lastViewed: null })
-  );
   const textReadable = isTextFile(file.fileName, file.mimeType);
 
   return (

@@ -148,6 +148,8 @@ export function AdminTextList({
                     <span>Saved {formatDate(entry.createdAt)}</span>
                     <span>
                       <EyeIcon /> {analyticsById[entry.id]?.totalViews ?? 0} views
+                      {" · "}
+                      {analyticsById[entry.id]?.uniqueViews ?? 0} unique
                     </span>
                   </div>
                 </div>

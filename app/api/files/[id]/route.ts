@@ -102,6 +102,7 @@ export async function GET(
         try {
           if (visitContext) {
             await recordPreparedVisit(visitContext);
+            revalidateTag("analytics", { expire: 0 });
           }
         } catch (error) {
           console.error("[analytics] file view tracking failed", error);

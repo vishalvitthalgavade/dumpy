@@ -4,17 +4,12 @@ import { logoutAction } from "@/app/actions";
 import { AdminWorkspace } from "@/components/AdminWorkspace";
 import { SetupNotice } from "@/components/SetupNotice";
 import {
-  getCachedAnalyticsSummary,
-  getCachedFileAnalyticsMap,
-  getCachedTextAnalyticsMap
+  getAllContentAnalyticsMaps,
+  getAnalyticsSummary
 } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
-import {
-  getCachedFiles,
-  getCachedTextEntries,
-  getCachedTotalStorageBytes
-} from "@/lib/db";
+import { getCachedFiles, getCachedTextEntries } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -25,13 +20,11 @@ export default async function Admin() {
 
   let files;
   let texts;
-  let storage = 0;
 
   try {
-    [files, texts, storage] = await Promise.all([
+    [files, texts] = await Promise.all([
       getCachedFiles(),
-      getCachedTextEntries(),
-      getCachedTotalStorageBytes()
+      getCachedTextEntries()
     ]);
   } catch (error) {
     console.error("[admin] failed to load dashboard", error);
@@ -47,17 +40,18 @@ export default async function Admin() {
     );
   }
 
-  const [summary, fileAnalytics, textAnalytics] = await Promise.all([
-    getCachedAnalyticsSummary().catch(() => ({
+  const [summary, analyticsMaps] = await Promise.all([
+    getAnalyticsSummary().catch(() => ({
       totalVisitors: 0,
       todayVisitors: 0,
       activeVisitors: 0,
       uniqueContentViews: 0,
       pageViews: 0
     })),
-    getCachedFileAnalyticsMap().catch(() => ({})),
-    getCachedTextAnalyticsMap().catch(() => ({}))
+    getAllContentAnalyticsMaps().catch(() => ({ files: {}, texts: {} }))
   ]);
+
+  const { files: fileAnalytics, texts: textAnalytics } = analyticsMaps;
 
   return (
     <main className="shell admin-shell">
@@ -84,7 +78,6 @@ export default async function Admin() {
       <AdminWorkspace
         fileAnalytics={fileAnalytics}
         initialFiles={files}
-        initialStorageBytes={storage}
         initialTexts={texts}
         storageReady={Boolean(process.env.BLOB_READ_WRITE_TOKEN)}
         summary={summary}

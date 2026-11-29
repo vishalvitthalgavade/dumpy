@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckIcon,
   CopyIcon,
@@ -19,6 +19,16 @@ import { formatShortDate } from "@/lib/format";
 type SortOrder = "newest" | "oldest" | "views" | "longest";
 
 const PAGE_SIZE = 30;
+export const PENDING_NOTE_STORAGE_KEY = "dumpyard_pending_note";
+
+export type PendingNotePayload = {
+  id: string;
+  title: string;
+  content: string;
+  characterCount: number;
+  createdAt: string;
+  views: number;
+};
 
 export function TextShelf({
   analyticsById = {},
@@ -68,10 +78,45 @@ export function TextShelf({
   const visibleEntries = filtered.slice(0, visibleLimit);
   const hasMore = filtered.length > visibleLimit;
 
+  useEffect(() => {
+    const topRoutes = entries.slice(0, 4).map((entry) => `/texts/${entry.id}`);
+    if (topRoutes.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      for (const href of topRoutes) {
+        if (!prefetchedRoutesRef.current.has(href)) {
+          prefetchedRoutesRef.current.add(href);
+          router.prefetch(href);
+        }
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [entries, router]);
+
   function prefetchRoute(href: string) {
     if (!prefetchedRoutesRef.current.has(href)) {
       prefetchedRoutesRef.current.add(href);
       router.prefetch(href);
+    }
+  }
+
+  function stashPendingNote(entry: TextEntry, views: number) {
+    try {
+      const payload: PendingNotePayload = {
+        id: entry.id,
+        title: entry.title,
+        content: entry.content,
+        characterCount: entry.characterCount,
+        createdAt: entry.createdAt,
+        views
+      };
+      window.sessionStorage.setItem(
+        PENDING_NOTE_STORAGE_KEY,
+        JSON.stringify(payload)
+      );
+    } catch {
+      // Ignore storage errors
     }
   }
 
@@ -83,7 +128,7 @@ export function TextShelf({
       setCopiedId(entry.id);
       copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1600);
     } else {
-      setCopyError("Could not access clipboard. Tap Read to copy manually.");
+      setCopyError("Could not access clipboard. Tap the eye icon to copy manually.");
     }
   }
 
@@ -166,9 +211,13 @@ export function TextShelf({
                       <Link
                         className="card-title-link"
                         href={href}
+                        onClick={() => stashPendingNote(entry, analytics.totalViews)}
                         onFocus={() => prefetchRoute(href)}
                         onMouseEnter={() => prefetchRoute(href)}
-                        onTouchStart={() => prefetchRoute(href)}
+                        onTouchStart={() => {
+                          prefetchRoute(href);
+                          stashPendingNote(entry, analytics.totalViews);
+                        }}
                         prefetch={false}
                       >
                         {entry.title}
@@ -177,9 +226,13 @@ export function TextShelf({
                     <Link
                       className="card-preview-link"
                       href={href}
+                      onClick={() => stashPendingNote(entry, analytics.totalViews)}
                       onFocus={() => prefetchRoute(href)}
                       onMouseEnter={() => prefetchRoute(href)}
-                      onTouchStart={() => prefetchRoute(href)}
+                      onTouchStart={() => {
+                        prefetchRoute(href);
+                        stashPendingNote(entry, analytics.totalViews);
+                      }}
                       prefetch={false}
                     >
                       <p>
@@ -203,9 +256,13 @@ export function TextShelf({
                         aria-label="Read full text"
                         className="icon-btn primary"
                         href={href}
+                        onClick={() => stashPendingNote(entry, analytics.totalViews)}
                         onFocus={() => prefetchRoute(href)}
                         onMouseEnter={() => prefetchRoute(href)}
-                        onTouchStart={() => prefetchRoute(href)}
+                        onTouchStart={() => {
+                          prefetchRoute(href);
+                          stashPendingNote(entry, analytics.totalViews);
+                        }}
                         prefetch={false}
                         title="Read full text"
                       >

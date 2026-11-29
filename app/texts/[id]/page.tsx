@@ -37,9 +37,14 @@ export default async function TextView({
     notFound();
   }
 
-  const [entry, admin] = await Promise.all([
+  const [entry, admin, analytics] = await Promise.all([
     getCachedTextEntry(id).catch(() => undefined),
-    isAdmin().catch(() => false)
+    isAdmin().catch(() => false),
+    getCachedTextAnalytics(id).catch(() => ({
+      totalViews: 0,
+      uniqueViews: 0,
+      lastViewed: null
+    }))
   ]);
 
   if (entry === undefined) {
@@ -49,12 +54,6 @@ export default async function TextView({
   if (!entry) {
     notFound();
   }
-
-  const analytics = await getCachedTextAnalytics(entry.id).catch(() => ({
-    totalViews: 0,
-    uniqueViews: 0,
-    lastViewed: null
-  }));
 
   return (
     <main className="shell">

@@ -8,7 +8,11 @@ import { TextReader } from "@/components/TextReader";
 import { getCachedFileAnalytics } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
-import { getCachedFileMeta, getFile, isValidUuid } from "@/lib/db";
+import {
+  getCachedFileMeta,
+  getCachedFileTextContent,
+  isValidUuid
+} from "@/lib/db";
 import { formatBytes, formatDate, formatShortDate } from "@/lib/format";
 import { isTextFile } from "@/lib/text-files";
 
@@ -31,9 +35,14 @@ export default async function FileReaderPage({
     notFound();
   }
 
-  const [meta, admin] = await Promise.all([
+  const [meta, admin, analytics] = await Promise.all([
     getCachedFileMeta(id).catch(() => undefined),
-    isAdmin().catch(() => false)
+    isAdmin().catch(() => false),
+    getCachedFileAnalytics(id).catch(() => ({
+      totalViews: 0,
+      uniqueViews: 0,
+      lastViewed: null
+    }))
   ]);
 
   if (meta === undefined) {
@@ -46,28 +55,9 @@ export default async function FileReaderPage({
   const canReadText =
     isTextFile(meta.fileName, meta.mimeType) && meta.sizeBytes <= MAX_INLINE_TEXT_BYTES;
 
-  let textContent: string | null = null;
-  if (canReadText) {
-    const fileRecord = await getFile(id).catch(() => null);
-    if (fileRecord?.data) {
-      textContent = fileRecord.data.toString("utf8");
-    } else if (fileRecord?.blob_url) {
-      try {
-        const res = await fetch(fileRecord.blob_url, { next: { revalidate: 300 } });
-        if (res.ok) {
-          textContent = await res.text();
-        }
-      } catch {
-        textContent = null;
-      }
-    }
-  }
-
-  const analytics = await getCachedFileAnalytics(meta.id).catch(() => ({
-    totalViews: 0,
-    uniqueViews: 0,
-    lastViewed: null
-  }));
+  const textContent = canReadText
+    ? await getCachedFileTextContent(id).catch(() => null)
+    : null;
 
   return (
     <main className="shell">

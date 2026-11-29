@@ -2,41 +2,68 @@
 
 import { useEffect, useRef } from "react";
 
-const CLIENT_DEDUPE_MS = 5 * 60 * 1000;
+const CLIENT_DEDUPE_MS = 10 * 1000;
+const HEARTBEAT_INTERVAL_MS = 60 * 1000;
 
 export function AnalyticsTracker({ path }: { path: string }) {
   const trackedRef = useRef<string | null>(null);
+  const lastHeartbeatRef = useRef<number>(0);
 
   useEffect(() => {
-    if (trackedRef.current === path) {
-      return;
+    function sendVisit(heartbeat: boolean) {
+      fetch("/api/analytics/visit", {
+        method: "POST",
+        body: JSON.stringify({ path, heartbeat }),
+        headers: {
+          "Content-Type": "application/json"
+        },
+        keepalive: true
+      }).catch(() => undefined);
     }
-    trackedRef.current = path;
 
-    try {
-      const key = `dumpyard_visit:${path}`;
-      const last = Number(window.sessionStorage.getItem(key) ?? 0);
-      if (last > 0 && Date.now() - last < CLIENT_DEDUPE_MS) {
-        return;
+    if (trackedRef.current !== path) {
+      trackedRef.current = path;
+      let shouldSend = true;
+      try {
+        const key = `dumpyard_visit:${path}`;
+        const last = Number(window.sessionStorage.getItem(key) ?? 0);
+        if (last > 0 && Date.now() - last < CLIENT_DEDUPE_MS) {
+          shouldSend = false;
+        } else {
+          window.sessionStorage.setItem(key, String(Date.now()));
+        }
+      } catch {
+        // Ignore storage failures
       }
-      window.sessionStorage.setItem(key, String(Date.now()));
-    } catch {
-      // Ignore storage failures in private browsing
+
+      if (shouldSend) {
+        lastHeartbeatRef.current = Date.now();
+        sendVisit(false);
+      }
     }
 
-    const controller = new AbortController();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        lastHeartbeatRef.current = Date.now();
+        sendVisit(true);
+      }
+    }, HEARTBEAT_INTERVAL_MS);
 
-    fetch("/api/analytics/visit", {
-      method: "POST",
-      body: JSON.stringify({ path }),
-      headers: {
-        "Content-Type": "application/json"
-      },
-      keepalive: true,
-      signal: controller.signal
-    }).catch(() => undefined);
+    function onVisibilityChange() {
+      if (
+        document.visibilityState === "visible" &&
+        Date.now() - lastHeartbeatRef.current >= HEARTBEAT_INTERVAL_MS
+      ) {
+        lastHeartbeatRef.current = Date.now();
+        sendVisit(true);
+      }
+    }
 
-    return () => controller.abort();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [path]);
 
   return null;
