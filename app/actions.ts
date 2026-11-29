@@ -94,7 +94,7 @@ export async function createTextStateAction(
     revalidatePath("/admin");
     return {
       ok: true,
-      message: "Note saved and published to the shelf.",
+      message: "zala re uploading",
       nonce: Date.now()
     };
   } catch (error) {

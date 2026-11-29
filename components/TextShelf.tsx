@@ -17,6 +17,8 @@ import { formatShortDate } from "@/lib/format";
 
 type SortOrder = "newest" | "oldest" | "views" | "longest";
 
+const PAGE_SIZE = 30;
+
 export function TextShelf({
   analyticsById = {},
   entries
@@ -26,7 +28,9 @@ export function TextShelf({
 }) {
   const [query, setQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState("");
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -57,11 +61,17 @@ export function TextShelf({
     return sorted;
   }, [entries, query, sortOrder, analyticsById]);
 
+  const visibleEntries = filtered.slice(0, visibleLimit);
+  const hasMore = filtered.length > visibleLimit;
+
   async function copyText(entry: TextEntry) {
+    setCopyError("");
     const ok = await copyToClipboard(entry.content);
     if (ok) {
       setCopiedId(entry.id);
       window.setTimeout(() => setCopiedId(null), 1600);
+    } else {
+      setCopyError("Could not access clipboard. Tap Read to copy manually.");
     }
   }
 
@@ -72,7 +82,9 @@ export function TextShelf({
           <p className="kicker">Notes</p>
           <h3>Text Shelf</h3>
         </div>
-        <span className="muted">{filtered.length} saved</span>
+        <span className="muted" aria-live="polite">
+          {filtered.length} saved
+        </span>
       </div>
 
       <div className="shelf-toolbar">
@@ -80,7 +92,10 @@ export function TextShelf({
           <SearchIcon />
           <span className="sr-only">Search text</span>
           <input
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setVisibleLimit(PAGE_SIZE);
+            }}
             placeholder="Type a headline or phrase"
             type="search"
             value={query}
@@ -99,8 +114,14 @@ export function TextShelf({
         </select>
       </div>
 
+      {copyError ? (
+        <p className="toast error shelf-error-toast" role="alert">
+          {copyError}
+        </p>
+      ) : null}
+
       <div className="pdf-list">
-        {filtered.length === 0 ? (
+        {visibleEntries.length === 0 ? (
           <div className="empty">
             <TextIcon className="empty-icon" />
             <strong>
@@ -114,7 +135,7 @@ export function TextShelf({
           </div>
         ) : (
           <MotionList>
-            {filtered.map((entry) => {
+            {visibleEntries.map((entry) => {
               const analytics = analyticsById[entry.id] ?? {
                 totalViews: 0,
                 uniqueViews: 0,
@@ -178,6 +199,18 @@ export function TextShelf({
           </MotionList>
         )}
       </div>
+
+      {hasMore ? (
+        <div className="shelf-pagination">
+          <button
+            className="btn compact"
+            onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+            type="button"
+          >
+            Show more ({filtered.length - visibleLimit} remaining)
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

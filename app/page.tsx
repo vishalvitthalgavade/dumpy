@@ -19,19 +19,20 @@ export default async function Home() {
 
   let files;
   let texts;
-  let fileAnalytics;
-  let textAnalytics;
   try {
-    [files, texts, fileAnalytics, textAnalytics] = await Promise.all([
+    [files, texts] = await Promise.all([
       getCachedFiles(),
-      getCachedTextEntries(),
-      getCachedFileAnalyticsMap(),
-      getCachedTextAnalyticsMap()
+      getCachedTextEntries()
     ]);
   } catch (error) {
     console.error("[home] failed to load shelf", error);
     return <DataNotice />;
   }
+
+  const [fileAnalytics, textAnalytics] = await Promise.all([
+    getCachedFileAnalyticsMap().catch(() => ({})),
+    getCachedTextAnalyticsMap().catch(() => ({}))
+  ]);
 
   return (
     <main className="shell">
@@ -41,7 +42,7 @@ export default async function Home() {
           <div className="mark">D</div>
           <div>
             <h1>Dumpyard</h1>
-            <p>Your shared files and notes</p>
+            <p>developed by a cheater for cheaters</p>
           </div>
         </div>
         <nav aria-label="Main navigation" className="nav public-nav">

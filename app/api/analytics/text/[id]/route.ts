@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { getContentAnalytics, getTextAnalyticsPaths } from "@/lib/analytics";
+import { getCachedTextAnalytics } from "@/lib/analytics";
+import { isValidUuid } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -8,11 +9,22 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const analytics = await getContentAnalytics(getTextAnalyticsPaths(id));
+  if (!isValidUuid(id)) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
 
-  return NextResponse.json(analytics, {
-    headers: {
-      "Cache-Control": "s-maxage=30, stale-while-revalidate=60"
-    }
-  });
+  try {
+    const analytics = await getCachedTextAnalytics(id);
+    return NextResponse.json(analytics, {
+      headers: {
+        "Cache-Control": "s-maxage=30, stale-while-revalidate=60"
+      }
+    });
+  } catch (error) {
+    console.error("[analytics] text stats failed", error);
+    return NextResponse.json(
+      { error: "Analytics temporarily unavailable." },
+      { status: 500 }
+    );
+  }
 }

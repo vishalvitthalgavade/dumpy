@@ -3,9 +3,10 @@ import { notFound, redirect } from "next/navigation";
 import { updateTextAction } from "@/app/actions";
 import { CopyTextButton } from "@/components/CopyTextButton";
 import { DataNotice } from "@/components/DataNotice";
-import { EditIcon, EyeIcon, TextIcon } from "@/components/Icons";
+import { EditIcon, EyeIcon, TextIcon, UserIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SubmitButton } from "@/components/SubmitButton";
+import { getContentAnalytics, getTextAnalyticsPaths } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
 import { getTextEntry, isValidUuid } from "@/lib/db";
@@ -46,7 +47,14 @@ export default async function EditText({
     notFound();
   }
 
-  const stats = countWordsAndLines(entry.content);
+  const [stats, analytics] = await Promise.all([
+    Promise.resolve(countWordsAndLines(entry.content)),
+    getContentAnalytics(getTextAnalyticsPaths(entry.id)).catch(() => ({
+      totalViews: 0,
+      uniqueViews: 0,
+      lastViewed: null
+    }))
+  ]);
 
   return (
     <main className="shell">
@@ -97,9 +105,22 @@ export default async function EditText({
           </div>
         </div>
 
-        <p className="muted">
-          {stats.words.toLocaleString()} words &middot; {stats.characters.toLocaleString()} characters
-        </p>
+        <div className="meta-row" style={{ marginBottom: 14 }}>
+          <span>Saved {formatDate(entry.createdAt)}</span>
+          {entry.updatedAt !== entry.createdAt ? (
+            <span>Updated {formatDate(entry.updatedAt)}</span>
+          ) : null}
+          <span>
+            <EyeIcon /> {analytics.totalViews} views
+          </span>
+          <span>
+            <UserIcon /> {analytics.uniqueViews} unique visitors
+          </span>
+          <span>{stats.words.toLocaleString()} words</span>
+          <span>{stats.lines.toLocaleString()} lines</span>
+          <span>{stats.characters.toLocaleString()} chars</span>
+          <span>~{stats.readingMinutes} min read</span>
+        </div>
 
         <form action={updateTextAction} className="form">
           <input name="id" type="hidden" value={entry.id} />

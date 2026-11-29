@@ -310,3 +310,21 @@ export const getCachedTopViewedTexts = unstable_cache(
   ["dumpyard-top-texts"],
   { revalidate: 15, tags: ["analytics"] }
 );
+
+export const getCachedFileAnalytics = unstable_cache(
+  async (id: string) => getContentAnalytics(getFileAnalyticsPaths(id)),
+  ["dumpyard-file-analytics-item"],
+  { revalidate: 15, tags: ["analytics"] }
+);
+
+export const getCachedTextAnalytics = unstable_cache(
+  async (id: string) => getContentAnalytics(getTextAnalyticsPaths(id)),
+  ["dumpyard-text-analytics-item"],
+  { revalidate: 15, tags: ["analytics"] }
+);
+
+export const getCachedPdfAnalytics = unstable_cache(
+  async (id: string) => getContentAnalytics(getPdfAnalyticsPaths(id)),
+  ["dumpyard-pdf-analytics-item"],
+  { revalidate: 15, tags: ["analytics"] }
+);

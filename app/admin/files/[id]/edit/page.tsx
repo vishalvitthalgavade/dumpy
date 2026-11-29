@@ -2,9 +2,10 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { updateFileAction } from "@/app/actions";
 import { DataNotice } from "@/components/DataNotice";
-import { DownloadIcon, EditIcon, EyeIcon, FileIcon } from "@/components/Icons";
+import { DownloadIcon, EditIcon, EyeIcon, FileIcon, UserIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SubmitButton } from "@/components/SubmitButton";
+import { getContentAnalytics, getFileAnalyticsPaths } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
 import { getFileMeta, isValidUuid } from "@/lib/db";
@@ -45,6 +46,9 @@ export default async function EditFile({
     notFound();
   }
 
+  const analytics = await getContentAnalytics(getFileAnalyticsPaths(file.id)).catch(
+    () => ({ totalViews: 0, uniqueViews: 0, lastViewed: null })
+  );
   const textReadable = isTextFile(file.fileName, file.mimeType);
 
   return (
@@ -97,9 +101,17 @@ export default async function EditFile({
           </div>
         </div>
 
-        <p className="muted">
-          {file.fileName} &middot; {formatBytes(file.sizeBytes)}
-        </p>
+        <div className="meta-row" style={{ marginBottom: 14 }}>
+          <span>{file.fileName}</span>
+          <span>{formatBytes(file.sizeBytes)}</span>
+          <span>Uploaded {formatDate(file.createdAt)}</span>
+          <span>
+            <EyeIcon /> {analytics.totalViews} views
+          </span>
+          <span>
+            <UserIcon /> {analytics.uniqueViews} unique visitors
+          </span>
+        </div>
 
         <form action={updateFileAction} className="form">
           <input name="id" type="hidden" value={file.id} />

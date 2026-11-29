@@ -5,10 +5,11 @@ import { DataNotice } from "@/components/DataNotice";
 import { DownloadIcon, EyeIcon, FileIcon, UserIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { TextReader } from "@/components/TextReader";
-import { getContentAnalytics, getFileAnalyticsPaths } from "@/lib/analytics";
+import { getCachedFileAnalytics } from "@/lib/analytics";
+import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
-import { getFile, getFileMeta, isValidUuid } from "@/lib/db";
-import { formatBytes, formatDate } from "@/lib/format";
+import { getCachedFileMeta, getFile, isValidUuid } from "@/lib/db";
+import { formatBytes, formatDate, formatShortDate } from "@/lib/format";
 import { isTextFile } from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
@@ -30,7 +31,11 @@ export default async function FileReaderPage({
     notFound();
   }
 
-  const meta = await getFileMeta(id).catch(() => undefined);
+  const [meta, admin] = await Promise.all([
+    getCachedFileMeta(id).catch(() => undefined),
+    isAdmin().catch(() => false)
+  ]);
+
   if (meta === undefined) {
     return <DataNotice />;
   }
@@ -58,9 +63,11 @@ export default async function FileReaderPage({
     }
   }
 
-  const analytics = await getContentAnalytics(getFileAnalyticsPaths(meta.id)).catch(
-    () => ({ totalViews: 0, uniqueViews: 0, lastViewed: null })
-  );
+  const analytics = await getCachedFileAnalytics(meta.id).catch(() => ({
+    totalViews: 0,
+    uniqueViews: 0,
+    lastViewed: null
+  }));
 
   return (
     <main className="shell">
@@ -70,7 +77,7 @@ export default async function FileReaderPage({
           <div className="mark">D</div>
           <div>
             <h1>Dumpyard</h1>
-            <p>{formatDate(meta.createdAt)}</p>
+            <p>{admin ? formatDate(meta.createdAt) : formatShortDate(meta.createdAt)}</p>
           </div>
         </div>
         <nav className="nav">
@@ -89,14 +96,24 @@ export default async function FileReaderPage({
           <div className="resource-icon file-type-icon">
             <strong>{meta.fileName.split(".").pop()?.toUpperCase() || "FILE"}</strong>
           </div>
-          <span>{meta.fileName}</span>
-          <span>{formatBytes(meta.sizeBytes)}</span>
+          <span>
+            Saved {admin ? formatDate(meta.createdAt) : formatShortDate(meta.createdAt)}
+          </span>
+          {textContent !== null ? (
+            <span>{textContent.length.toLocaleString()} chars</span>
+          ) : null}
           <span>
             <EyeIcon /> {analytics.totalViews} views
           </span>
-          <span>
-            <UserIcon /> {analytics.uniqueViews} unique visitors
-          </span>
+          {admin ? (
+            <>
+              <span>{meta.fileName}</span>
+              <span>{formatBytes(meta.sizeBytes)}</span>
+              <span>
+                <UserIcon /> {analytics.uniqueViews} unique visitors
+              </span>
+            </>
+          ) : null}
         </div>
 
         <h2>{meta.title}</h2>
@@ -108,6 +125,7 @@ export default async function FileReaderPage({
             downloadFileName={meta.fileName}
             downloadHref={`/api/files/${meta.id}?download=1`}
             sharePath={`/files/${meta.id}`}
+            showDetailedStats={admin}
           />
         ) : (
           <div className="empty" style={{ marginTop: 18 }}>

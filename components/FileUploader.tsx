@@ -17,7 +17,8 @@ function uploadTitle(fileName: string) {
 function uploadViaServer(
   file: File,
   title: string,
-  onProgress: (percentage: number) => void
+  onProgress: (percentage: number) => void,
+  registerAbort: (abort: () => void) => void
 ) {
   return new Promise<{ id: string }>((resolve, reject) => {
     const formData = new FormData();
@@ -26,6 +27,9 @@ function uploadViaServer(
 
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/files/upload");
+    xhr.timeout = 120000;
+
+    registerAbort(() => xhr.abort());
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) {
@@ -50,6 +54,8 @@ function uploadViaServer(
       }
     };
 
+    xhr.onabort = () => reject(new Error("Upload cancelled."));
+    xhr.ontimeout = () => reject(new Error("Upload timed out. Please try again."));
     xhr.onerror = () => reject(new Error("Network error while uploading file."));
     xhr.send(formData);
   });
@@ -58,6 +64,7 @@ function uploadViaServer(
 export function FileUploader({ storageReady }: { storageReady: boolean }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
+  const abortUploadRef = useRef<(() => void) | null>(null);
   const [title, setTitle] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -113,6 +120,10 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
     }
   }
 
+  function handleCancelUpload() {
+    abortUploadRef.current?.();
+  }
+
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!file || busy) return;
@@ -124,6 +135,8 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
     }
 
     const resolvedTitle = title.trim() || uploadTitle(file.name);
+    const controller = new AbortController();
+    abortUploadRef.current = () => controller.abort();
 
     setBusy(true);
     setProgress(0);
@@ -136,6 +149,7 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
           access: "public",
           handleUploadUrl: "/api/blob/upload",
           multipart: file.size > 4 * 1024 * 1024,
+          abortSignal: controller.signal,
           onUploadProgress: ({ percentage }) => {
             setProgress(percentage);
             setMessage(`Uploading ${Math.round(percentage)}%`);
@@ -146,6 +160,7 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
         const response = await fetch("/api/blob/complete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             url: blob.url,
             fileName: file.name,
@@ -160,25 +175,39 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
         }
       } else {
         setMessage("Uploading file…");
-        await uploadViaServer(file, resolvedTitle, (percentage) => {
-          setProgress(percentage);
-          setMessage(`Uploading ${Math.round(percentage)}%`);
-        });
+        await uploadViaServer(
+          file,
+          resolvedTitle,
+          (percentage) => {
+            setProgress(percentage);
+            setMessage(`Uploading ${Math.round(percentage)}%`);
+          },
+          (abortXhr) => {
+            abortUploadRef.current = abortXhr;
+          }
+        );
       }
 
       clearSelectedFile();
       setTitle("");
       setProgress(null);
-      setMessage("Upload complete. Your file is on the shelf.");
+      setMessage("zala re uploading");
       router.refresh();
     } catch (uploadError) {
-      setError(true);
+      const cancelled =
+        uploadError instanceof Error &&
+        (uploadError.name === "AbortError" ||
+          uploadError.message === "Upload cancelled.");
+      setError(!cancelled);
       setMessage(
-        uploadError instanceof Error
-          ? uploadError.message
-          : "Upload failed. Please try again."
+        cancelled
+          ? "Upload cancelled."
+          : uploadError instanceof Error
+            ? uploadError.message
+            : "Upload failed. Please try again."
       );
     } finally {
+      abortUploadRef.current = null;
       setBusy(false);
     }
   }
@@ -272,9 +301,20 @@ export function FileUploader({ storageReady }: { storageReady: boolean }) {
         </p>
       ) : null}
 
-      <button className="btn primary" disabled={busy || !file} type="submit">
-        {busy ? "Uploading…" : "Upload file"}
-      </button>
+      <div className="upload-actions-row">
+        <button className="btn primary" disabled={busy || !file} type="submit">
+          {busy ? "Uploading…" : "Upload file"}
+        </button>
+        {busy ? (
+          <button
+            className="btn danger"
+            onClick={handleCancelUpload}
+            type="button"
+          >
+            Cancel
+          </button>
+        ) : null}
+      </div>
     </form>
   );
 }

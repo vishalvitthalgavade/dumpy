@@ -5,10 +5,11 @@ import { DataNotice } from "@/components/DataNotice";
 import { EyeIcon, TextIcon, UserIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { TextReader } from "@/components/TextReader";
-import { getContentAnalytics, getTextAnalyticsPaths } from "@/lib/analytics";
+import { getCachedTextAnalytics } from "@/lib/analytics";
+import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
-import { getTextEntry, isValidUuid } from "@/lib/db";
-import { formatDate } from "@/lib/format";
+import { getCachedTextEntry, isValidUuid } from "@/lib/db";
+import { formatDate, formatShortDate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +37,10 @@ export default async function TextView({
     notFound();
   }
 
-  const entry = await getTextEntry(id).catch(() => undefined);
+  const [entry, admin] = await Promise.all([
+    getCachedTextEntry(id).catch(() => undefined),
+    isAdmin().catch(() => false)
+  ]);
 
   if (entry === undefined) {
     return <DataNotice />;
@@ -46,9 +50,11 @@ export default async function TextView({
     notFound();
   }
 
-  const analytics = await getContentAnalytics(getTextAnalyticsPaths(entry.id)).catch(
-    () => ({ totalViews: 0, uniqueViews: 0, lastViewed: null })
-  );
+  const analytics = await getCachedTextAnalytics(entry.id).catch(() => ({
+    totalViews: 0,
+    uniqueViews: 0,
+    lastViewed: null
+  }));
 
   return (
     <main className="shell">
@@ -58,7 +64,7 @@ export default async function TextView({
           <div className="mark">D</div>
           <div>
             <h1>Dumpyard</h1>
-            <p>{formatDate(entry.createdAt)}</p>
+            <p>{admin ? formatDate(entry.createdAt) : formatShortDate(entry.createdAt)}</p>
           </div>
         </div>
         <nav className="nav">
@@ -76,22 +82,28 @@ export default async function TextView({
           <div className="resource-icon text-icon">
             <TextIcon />
           </div>
-          <span>Saved {formatDate(entry.createdAt)}</span>
-          {entry.updatedAt !== entry.createdAt ? (
+          <span>
+            Saved {admin ? formatDate(entry.createdAt) : formatShortDate(entry.createdAt)}
+          </span>
+          {admin && entry.updatedAt !== entry.createdAt ? (
             <span>Updated {formatDate(entry.updatedAt)}</span>
           ) : null}
+          <span>{entry.characterCount.toLocaleString()} chars</span>
           <span>
             <EyeIcon /> {analytics.totalViews} views
           </span>
-          <span>
-            <UserIcon /> {analytics.uniqueViews} unique visitors
-          </span>
+          {admin ? (
+            <span>
+              <UserIcon /> {analytics.uniqueViews} unique visitors
+            </span>
+          ) : null}
         </div>
         <h2>{entry.title}</h2>
         <TextReader
           content={entry.content}
           downloadFileName={safeTextFileName(entry.title)}
           sharePath={`/texts/${entry.id}`}
+          showDetailedStats={admin}
         />
       </article>
     </main>

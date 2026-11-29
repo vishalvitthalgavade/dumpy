@@ -18,6 +18,8 @@ import { formatDate } from "@/lib/format";
 
 type AdminTextSort = "newest" | "oldest" | "views" | "longest";
 
+const PAGE_SIZE = 30;
+
 export function AdminTextList({
   analyticsById,
   deleteAction,
@@ -30,6 +32,7 @@ export function AdminTextList({
   const [query, setQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<AdminTextSort>("newest");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -60,6 +63,9 @@ export function AdminTextList({
     return sorted;
   }, [entries, query, sortOrder, analyticsById]);
 
+  const visibleEntries = filtered.slice(0, visibleLimit);
+  const hasMore = filtered.length > visibleLimit;
+
   async function handleCopyText(entry: TextEntry) {
     const ok = await copyToClipboard(entry.content);
     if (ok) {
@@ -84,7 +90,10 @@ export function AdminTextList({
             <SearchIcon />
             <span className="sr-only">Search text entries</span>
             <input
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setVisibleLimit(PAGE_SIZE);
+              }}
               placeholder="Filter by headline or content"
               type="search"
               value={query}
@@ -105,8 +114,8 @@ export function AdminTextList({
       ) : null}
 
       <div className="pdf-list">
-        {filtered.length ? (
-          filtered.map((entry) => (
+        {visibleEntries.length ? (
+          visibleEntries.map((entry) => (
             <article className="card content-card admin-card" key={entry.id}>
               <div className="resource-icon text-icon">
                 <TextIcon />
@@ -172,6 +181,18 @@ export function AdminTextList({
           </div>
         )}
       </div>
+
+      {hasMore ? (
+        <div className="shelf-pagination">
+          <button
+            className="btn compact"
+            onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+            type="button"
+          >
+            Show more ({filtered.length - visibleLimit} remaining)
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

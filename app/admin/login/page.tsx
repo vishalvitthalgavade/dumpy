@@ -43,7 +43,7 @@ export default async function Login({
 
         {params.error ? (
           <p className="toast error" role="alert">
-            That password did not match.
+            wrong password ahe MC
           </p>
         ) : null}
 

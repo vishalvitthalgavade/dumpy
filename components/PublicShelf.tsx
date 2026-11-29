@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   CheckIcon,
   CopyIcon,
@@ -24,6 +24,9 @@ import {
 
 type SortOrder = "newest" | "oldest" | "views";
 
+const PAGE_SIZE = 30;
+const MAX_PREFETCH_BYTES = 512 * 1024;
+
 const CATEGORY_LABELS: ReadonlyArray<{ id: FileCategory; label: string }> = [
   { id: "all", label: "All" },
   { id: "text", label: "Text & Code" },
@@ -40,9 +43,15 @@ export function PublicShelf({
 }) {
   const [query, setQuery] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState("");
   const [loadingTextId, setLoadingTextId] = useState<string | null>(null);
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
   const [category, setCategory] = useState<FileCategory>("all");
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const textCacheRef = useRef<Map<string, string>>(new Map());
+  const inflightPrefetchRef = useRef<Map<string, Promise<string | null>>>(
+    new Map()
+  );
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -75,7 +84,48 @@ export function PublicShelf({
     return sorted;
   }, [pdfs, query, sortOrder, analyticsById, category]);
 
+  const visibleFiles = filtered.slice(0, visibleLimit);
+  const hasMore = filtered.length > visibleLimit;
+
+  function fetchTextOnce(pdf: StoredFile): Promise<string | null> {
+    const cached = textCacheRef.current.get(pdf.id);
+    if (cached !== undefined) {
+      return Promise.resolve(cached);
+    }
+
+    const existing = inflightPrefetchRef.current.get(pdf.id);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = fetch(`/api/files/${pdf.id}?raw=1`)
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const text = await res.text();
+        textCacheRef.current.set(pdf.id, text);
+        return text;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflightPrefetchRef.current.delete(pdf.id);
+      });
+
+    inflightPrefetchRef.current.set(pdf.id, promise);
+    return promise;
+  }
+
+  function prefetchText(pdf: StoredFile) {
+    if (
+      pdf.sizeBytes <= MAX_PREFETCH_BYTES &&
+      isTextFile(pdf.fileName, pdf.mimeType) &&
+      !textCacheRef.current.has(pdf.id)
+    ) {
+      void fetchTextOnce(pdf);
+    }
+  }
+
   async function copyLink(pdf: StoredFile) {
+    setCopyError("");
     const targetPath = isTextFile(pdf.fileName, pdf.mimeType)
       ? `/files/${pdf.id}`
       : `/api/files/${pdf.id}`;
@@ -83,23 +133,37 @@ export function PublicShelf({
     if (ok) {
       setCopiedKey(`link:${pdf.id}`);
       window.setTimeout(() => setCopiedKey(null), 1500);
+    } else {
+      setCopyError("Could not access clipboard on this browser.");
     }
   }
 
   async function copyFileText(pdf: StoredFile) {
+    setCopyError("");
+    const cached = textCacheRef.current.get(pdf.id);
+    if (cached !== undefined) {
+      const ok = await copyToClipboard(cached);
+      if (ok) {
+        setCopiedKey(`text:${pdf.id}`);
+        window.setTimeout(() => setCopiedKey(null), 1600);
+      } else {
+        setCopyError("Could not access clipboard. Open Read to select and copy.");
+      }
+      return;
+    }
+
     setLoadingTextId(pdf.id);
     try {
-      const url = `/api/files/${pdf.id}?raw=1`;
       let copied = false;
 
       if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
         try {
-          const textPromise = fetch(url).then(async (res) => {
-            if (!res.ok) throw new Error("Failed");
-            return new Blob([await res.text()], { type: "text/plain" });
+          const blobPromise = fetchTextOnce(pdf).then((text) => {
+            if (text === null) throw new Error("Failed");
+            return new Blob([text], { type: "text/plain" });
           });
           await navigator.clipboard.write([
-            new ClipboardItem({ "text/plain": textPromise })
+            new ClipboardItem({ "text/plain": blobPromise })
           ]);
           copied = true;
         } catch {
@@ -108,9 +172,8 @@ export function PublicShelf({
       }
 
       if (!copied) {
-        const res = await fetch(url);
-        if (res.ok) {
-          const text = await res.text();
+        const text = await fetchTextOnce(pdf);
+        if (text !== null) {
           copied = await copyToClipboard(text);
         }
       }
@@ -118,6 +181,8 @@ export function PublicShelf({
       if (copied) {
         setCopiedKey(`text:${pdf.id}`);
         window.setTimeout(() => setCopiedKey(null), 1600);
+      } else {
+        setCopyError("Could not copy file text. Tap Read to open and copy.");
       }
     } finally {
       setLoadingTextId(null);
@@ -131,7 +196,9 @@ export function PublicShelf({
           <p className="kicker">Library</p>
           <h3>File Shelf</h3>
         </div>
-        <span className="muted">{filtered.length} available</span>
+        <span className="muted" aria-live="polite">
+          {filtered.length} available
+        </span>
       </div>
 
       <div className="shelf-toolbar">
@@ -139,7 +206,10 @@ export function PublicShelf({
           <SearchIcon />
           <span className="sr-only">Search files</span>
           <input
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setVisibleLimit(PAGE_SIZE);
+            }}
             placeholder="Type a title or filename"
             type="search"
             value={query}
@@ -164,7 +234,10 @@ export function PublicShelf({
               aria-pressed={category === item.id}
               className={category === item.id ? "filter-chip active" : "filter-chip"}
               key={item.id}
-              onClick={() => setCategory(item.id)}
+              onClick={() => {
+                setCategory(item.id);
+                setVisibleLimit(PAGE_SIZE);
+              }}
               type="button"
             >
               {item.label}
@@ -173,8 +246,14 @@ export function PublicShelf({
         </div>
       ) : null}
 
+      {copyError ? (
+        <p className="toast error shelf-error-toast" role="alert">
+          {copyError}
+        </p>
+      ) : null}
+
       <div className="pdf-list">
-        {filtered.length === 0 ? (
+        {visibleFiles.length === 0 ? (
           <div className="empty">
             <FileIcon className="empty-icon" />
             <strong>{pdfs.length === 0 ? "No files yet" : "No matches found"}</strong>
@@ -186,7 +265,7 @@ export function PublicShelf({
           </div>
         ) : (
           <MotionList>
-            {filtered.map((pdf) => {
+            {visibleFiles.map((pdf) => {
               const analytics = analyticsById[pdf.id] ?? {
                 totalViews: 0,
                 uniqueViews: 0,
@@ -242,6 +321,8 @@ export function PublicShelf({
                             }
                             disabled={loadingTextId === pdf.id}
                             onClick={() => copyFileText(pdf)}
+                            onFocus={() => prefetchText(pdf)}
+                            onMouseEnter={() => prefetchText(pdf)}
                             title={isTextCopied ? "Copied text" : "Copy file text"}
                             type="button"
                           >
@@ -302,6 +383,18 @@ export function PublicShelf({
           </MotionList>
         )}
       </div>
+
+      {hasMore ? (
+        <div className="shelf-pagination">
+          <button
+            className="btn compact"
+            onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+            type="button"
+          >
+            Show more ({filtered.length - visibleLimit} remaining)
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

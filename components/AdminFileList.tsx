@@ -21,6 +21,8 @@ import { isTextFile } from "@/lib/text-files";
 
 type AdminFileSort = "newest" | "oldest" | "views" | "largest";
 
+const PAGE_SIZE = 30;
+
 function fileKind(name: string) {
   const ext = name.split(".").pop()?.toUpperCase() || "FILE";
   return ext.length > 5 ? "FILE" : ext;
@@ -38,6 +40,7 @@ export function AdminFileList({
   const [query, setQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<AdminFileSort>("newest");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -68,6 +71,9 @@ export function AdminFileList({
     return sorted;
   }, [files, query, sortOrder, analyticsById]);
 
+  const visibleFiles = filtered.slice(0, visibleLimit);
+  const hasMore = filtered.length > visibleLimit;
+
   async function handleCopyLink(file: StoredFile) {
     const path = isTextFile(file.fileName, file.mimeType)
       ? `/files/${file.id}`
@@ -95,7 +101,10 @@ export function AdminFileList({
             <SearchIcon />
             <span className="sr-only">Search files</span>
             <input
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setVisibleLimit(PAGE_SIZE);
+              }}
               placeholder="Filter by title or filename"
               type="search"
               value={query}
@@ -116,8 +125,8 @@ export function AdminFileList({
       ) : null}
 
       <div className="pdf-list">
-        {filtered.length ? (
-          filtered.map((file) => {
+        {visibleFiles.length ? (
+          visibleFiles.map((file) => {
             const textReadable = isTextFile(file.fileName, file.mimeType);
             return (
               <article className="card content-card admin-card" key={file.id}>
@@ -203,6 +212,18 @@ export function AdminFileList({
           </div>
         )}
       </div>
+
+      {hasMore ? (
+        <div className="shelf-pagination">
+          <button
+            className="btn compact"
+            onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+            type="button"
+          >
+            Show more ({filtered.length - visibleLimit} remaining)
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

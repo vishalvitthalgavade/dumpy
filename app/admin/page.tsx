@@ -31,25 +31,14 @@ export default async function Admin() {
 
   let files;
   let texts;
-  let storage;
-  let summary;
-  let fileAnalytics;
-  let textAnalytics;
-  let topFiles;
-  let topTexts;
+  let storage = 0;
 
   try {
-    [files, texts, storage, summary, fileAnalytics, textAnalytics, topFiles, topTexts] =
-      await Promise.all([
-        getCachedFiles(),
-        getCachedTextEntries(),
-        getCachedTotalStorageBytes(),
-        getCachedAnalyticsSummary(),
-        getCachedFileAnalyticsMap(),
-        getCachedTextAnalyticsMap(),
-        getCachedTopViewedFiles(),
-        getCachedTopViewedTexts()
-      ]);
+    [files, texts, storage] = await Promise.all([
+      getCachedFiles(),
+      getCachedTextEntries(),
+      getCachedTotalStorageBytes()
+    ]);
   } catch (error) {
     console.error("[admin] failed to load dashboard", error);
     return (
@@ -63,6 +52,21 @@ export default async function Admin() {
       </main>
     );
   }
+
+  const [summary, fileAnalytics, textAnalytics, topFiles, topTexts] =
+    await Promise.all([
+      getCachedAnalyticsSummary().catch(() => ({
+        totalVisitors: 0,
+        todayVisitors: 0,
+        activeVisitors: 0,
+        uniqueContentViews: 0,
+        pageViews: 0
+      })),
+      getCachedFileAnalyticsMap().catch(() => ({})),
+      getCachedTextAnalyticsMap().catch(() => ({})),
+      getCachedTopViewedFiles().catch(() => []),
+      getCachedTopViewedTexts().catch(() => [])
+    ]);
 
   return (
     <main className="shell admin-shell">

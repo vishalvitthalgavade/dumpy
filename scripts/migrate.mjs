@@ -97,6 +97,12 @@ await pool.query(`
   CREATE INDEX IF NOT EXISTS visitor_page_visits_path_idx
     ON visitor_page_visits (path);
 
+  CREATE INDEX IF NOT EXISTS visitor_page_visits_path_pattern_idx
+    ON visitor_page_visits (path text_pattern_ops);
+
+  CREATE INDEX IF NOT EXISTS text_entries_created_at_idx
+    ON text_entries (created_at DESC);
+
   CREATE INDEX IF NOT EXISTS idx_visits_visitor_path
     ON visitor_page_visits (visitor_id, path);
 

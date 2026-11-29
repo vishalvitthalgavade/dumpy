@@ -1,11 +1,11 @@
 import { after, NextResponse } from "next/server";
-import { getFile } from "@/lib/db";
 import {
   prepareVisitorContext,
   recordPreparedVisit,
   VISITOR_SESSION_COOKIE,
   VISITOR_SESSION_MAX_AGE
 } from "@/lib/analytics";
+import { getFile, isValidUuid } from "@/lib/db";
 import { isTextFile } from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
@@ -30,11 +30,53 @@ const INLINE_TYPES = new Set([
   "application/javascript"
 ]);
 
+function parseByteRange(rangeHeader: string, totalLength: number) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return null;
+
+  const startRaw = match[1];
+  const endRaw = match[2];
+
+  if (!startRaw && !endRaw) return null;
+
+  let start: number;
+  let end: number;
+
+  if (!startRaw) {
+    const suffixLength = Number(endRaw);
+    if (!Number.isFinite(suffixLength) || suffixLength <= 0) return null;
+    start = Math.max(totalLength - suffixLength, 0);
+    end = totalLength - 1;
+  } else {
+    start = Number(startRaw);
+    end = endRaw ? Number(endRaw) : totalLength - 1;
+  }
+
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    start < 0 ||
+    end < start ||
+    start >= totalLength
+  ) {
+    return null;
+  }
+
+  return {
+    start,
+    end: Math.min(end, totalLength - 1)
+  };
+}
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (!isValidUuid(id)) {
+    return NextResponse.json({ error: "File not found" }, { status: 404 });
+  }
+
   const file = await getFile(id);
   if (!file) {
     return NextResponse.json({ error: "File not found" }, { status: 404 });
@@ -85,22 +127,31 @@ export async function GET(
       return attachVisitorCookie(NextResponse.redirect(file.blob_url, 302));
     }
 
-    // Stream media from Blob with byte ranges so PDF/video viewers can seek
-    // without loading the entire file into the function or database.
     const range = request.headers.get("range");
     const ifRange = request.headers.get("if-range");
-    const upstream = await fetch(file.blob_url, {
-      headers: {
-        ...(range ? { range } : {}),
-        ...(ifRange ? { "if-range": ifRange } : {})
-      }
-    });
+    let upstream: Response;
+    try {
+      upstream = await fetch(file.blob_url, {
+        headers: {
+          ...(range ? { range } : {}),
+          ...(ifRange ? { "if-range": ifRange } : {})
+        },
+        signal: AbortSignal.timeout(25000)
+      });
+    } catch {
+      return NextResponse.json(
+        { error: "Upstream storage timed out. Please retry." },
+        { status: 504 }
+      );
+    }
+
     if (!upstream.ok && upstream.status !== 206) {
       return NextResponse.json(
         { error: "File could not be opened." },
         { status: upstream.status }
       );
     }
+
     const responseHeaders = new Headers({
       "Content-Type":
         rawText || (textLike && !file.mime_type.startsWith("text/html"))
@@ -137,13 +188,54 @@ export async function GET(
       ? "text/plain; charset=utf-8"
       : file.mime_type || "application/octet-stream";
 
+  const etag = `"${id}-${file.data.length}"`;
+  if (request.headers.get("if-none-match") === etag) {
+    return attachVisitorCookie(
+      new NextResponse(null, {
+        status: 304,
+        headers: { ETag: etag, "Cache-Control": "public, max-age=60, stale-while-revalidate=300" }
+      })
+    );
+  }
+
+  const rangeHeader = request.headers.get("range");
+  if (rangeHeader) {
+    const range = parseByteRange(rangeHeader, file.data.length);
+    if (!range) {
+      return new NextResponse(null, {
+        status: 416,
+        headers: { "Content-Range": `bytes */${file.data.length}` }
+      });
+    }
+
+    const chunk = file.data.subarray(range.start, range.end + 1);
+    return attachVisitorCookie(
+      new NextResponse(new Uint8Array(chunk), {
+        status: 206,
+        headers: {
+          "Content-Type": contentType,
+          "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(file.file_name)}`,
+          "Content-Range": `bytes ${range.start}-${range.end}/${file.data.length}`,
+          "Content-Length": String(chunk.length),
+          "Accept-Ranges": "bytes",
+          ETag: etag,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "public, max-age=60, stale-while-revalidate=300"
+        }
+      })
+    );
+  }
+
   return attachVisitorCookie(
     new NextResponse(new Uint8Array(file.data), {
       headers: {
         "Content-Type": contentType,
         "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(file.file_name)}`,
+        "Content-Length": String(file.data.length),
+        "Accept-Ranges": "bytes",
+        ETag: etag,
         "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "public, max-age=300, stale-while-revalidate=3600"
+        "Cache-Control": "public, max-age=60, stale-while-revalidate=300"
       }
     })
   );

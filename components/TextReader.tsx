@@ -40,13 +40,15 @@ export function TextReader({
   downloadFileName,
   downloadHref,
   defaultMono = false,
-  sharePath
+  sharePath,
+  showDetailedStats = false
 }: {
   content: string;
   downloadFileName: string;
   downloadHref?: string;
   defaultMono?: boolean;
   sharePath: string;
+  showDetailedStats?: boolean;
 }) {
   const fontSize = useSyncExternalStore(
     subscribeReaderSize,
@@ -80,15 +82,17 @@ export function TextReader({
 
   return (
     <div className="reader-shell">
-      <div className="reader-stats" aria-label="Text statistics">
-        <span>{stats.words.toLocaleString()} words</span>
-        <span aria-hidden="true">•</span>
-        <span>{stats.lines.toLocaleString()} lines</span>
-        <span aria-hidden="true">•</span>
-        <span>{stats.characters.toLocaleString()} chars</span>
-        <span aria-hidden="true">•</span>
-        <span>~{stats.readingMinutes} min read</span>
-      </div>
+      {showDetailedStats ? (
+        <div className="reader-stats" aria-label="Text statistics">
+          <span>{stats.words.toLocaleString()} words</span>
+          <span aria-hidden="true">•</span>
+          <span>{stats.lines.toLocaleString()} lines</span>
+          <span aria-hidden="true">•</span>
+          <span>{stats.characters.toLocaleString()} chars</span>
+          <span aria-hidden="true">•</span>
+          <span>~{stats.readingMinutes} min read</span>
+        </div>
+      ) : null}
 
       <div className="document-toolbar reader-toolbar">
         <div className="reader-primary-actions">
