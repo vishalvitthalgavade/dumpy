@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "crypto";
+import { createHash } from "crypto";
 import { unstable_cache } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { queryDatabase } from "@/lib/db";
@@ -6,7 +6,18 @@ import { queryDatabase } from "@/lib/db";
 export const VISITOR_SESSION_COOKIE = "dumpyard_visitor";
 export const VISITOR_SESSION_MAX_AGE = 60 * 60 * 24 * 365;
 const SESSION_UNIQUE_WINDOW_MINUTES = 30;
-const PAGE_VIEW_DEDUPE_SECONDS = 15;
+const PAGE_VIEW_DEDUPE_SECONDS = 20;
+const ACTIVE_VISITOR_WINDOW_SECONDS = 15;
+
+const BOT_USER_AGENT_PATTERN =
+  /bot|crawl|spider|slurp|mediapartners|bingpreview|facebookexternalhit|whatsapp|telegram|discord|twitterbot|linkedinbot|slackbot|headlesschrome|lighthouse|curl\/|wget\/|python-requests|go-http-client|uptime|pingdom|monitoring/i;
+
+export function isBotRequest(userAgent: string | null | undefined): boolean {
+  if (!userAgent) return true;
+  return BOT_USER_AGENT_PATTERN.test(userAgent);
+}
+
+export type AnalyticsEventType = "view" | "download" | "copy";
 
 export type AnalyticsSummary = {
   totalVisitors: number;
@@ -14,11 +25,15 @@ export type AnalyticsSummary = {
   activeVisitors: number;
   uniqueContentViews: number;
   pageViews: number;
+  totalDownloads: number;
+  totalCopies: number;
 };
 
 export type ContentAnalytics = {
   totalViews: number;
   uniqueViews: number;
+  downloads: number;
+  copies: number;
   lastViewed: string | null;
 };
 
@@ -26,6 +41,27 @@ export type TopContentAnalytics = ContentAnalytics & {
   id: string;
   title: string;
 };
+
+export type TimeSeriesPoint = {
+  date: string;
+  label: string;
+  visitors: number;
+  views: number;
+  downloads: number;
+  copies: number;
+};
+
+export type RecentVisitorItem = {
+  id: string;
+  sessionLabel: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  uniqueVisitCount: number;
+  isActive: boolean;
+  pageCount: number;
+};
+
+export type AnalyticsRange = "today" | "7d" | "30d" | "90d" | "custom";
 
 export type PreparedVisitContext = {
   path: string;
@@ -58,14 +94,19 @@ export async function prepareVisitorContext(path: string): Promise<PreparedVisit
   const headerStore = await headers();
   const cookieStore = await cookies();
   const existingSession = cookieStore.get(VISITOR_SESSION_COOKIE)?.value;
-  const isNewSession = !existingSession;
-  const sessionId = existingSession || randomUUID();
 
-  const userAgent = headerStore.get("user-agent") ?? "unknown";
+  const userAgent = headerStore.get("user-agent") ?? "";
   const ipAddress = getIpAddress(headerStore);
   const ipHash = hashValue(ipAddress);
-  const userAgentHash = hashValue(userAgent);
-  const visitorKey = hashValue(`${ipHash}:${userAgentHash}:${sessionId}`);
+  const userAgentHash = hashValue(userAgent || "unknown");
+
+  // Use cookie session when present; otherwise fall back to a deterministic
+  // IP+UA digest so concurrent requests, cookie blockers, or incognito reloads
+  // on the same device do not inflate unique visitor counts.
+  const isNewSession = !existingSession;
+  const sessionId =
+    existingSession || hashValue(`fallback:${ipHash}:${userAgentHash}`);
+  const visitorKey = hashValue(`session:${sessionId}`);
 
   return {
     path,
@@ -79,7 +120,7 @@ export async function prepareVisitorContext(path: string): Promise<PreparedVisit
 
 export async function recordPreparedVisit(
   context: PreparedVisitContext,
-  options?: { heartbeat?: boolean }
+  options?: { heartbeat?: boolean; eventType?: AnalyticsEventType }
 ) {
   const result = await queryDatabase<{ id: string }>(
     `INSERT INTO visitor_identities (
@@ -119,22 +160,29 @@ export async function recordPreparedVisit(
     return;
   }
 
+  const eventType = options?.eventType ?? "view";
+  const dedupeSeconds = eventType === "view" ? PAGE_VIEW_DEDUPE_SECONDS : 3;
+
   await queryDatabase<{ id: string }>(
-    `INSERT INTO visitor_page_visits (visitor_id, path)
-     SELECT $1, $2
+    `INSERT INTO visitor_page_visits (visitor_id, path, event_type)
+     SELECT $1, $2, $3
      WHERE NOT EXISTS (
        SELECT 1
        FROM visitor_page_visits
        WHERE visitor_id = $1
          AND path = $2
-         AND created_at > NOW() - ($3::interval)
+         AND event_type = $3
+         AND created_at > NOW() - ($4::interval)
      )
      RETURNING id`,
-    [visitorId, context.path, `${PAGE_VIEW_DEDUPE_SECONDS} seconds`]
+    [visitorId, context.path, eventType, `${dedupeSeconds} seconds`]
   );
 }
 
-export async function trackPublicVisit(path: string) {
+export async function trackPublicVisit(
+  path: string,
+  options?: { eventType?: AnalyticsEventType }
+) {
   const context = await prepareVisitorContext(path);
   if (context.isNewSession) {
     const cookieStore = await cookies();
@@ -147,7 +195,7 @@ export async function trackPublicVisit(path: string) {
     });
   }
 
-  await recordPreparedVisit(context);
+  await recordPreparedVisit(context, { eventType: options?.eventType });
 }
 
 export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
@@ -157,11 +205,13 @@ export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
     active_visitors: string;
     unique_content_views: string;
     page_views: string;
+    total_downloads: string;
+    total_copies: string;
   }>(
     `WITH bounds AS (
        SELECT
          date_trunc('day', NOW() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata' AS today_start,
-         NOW() - INTERVAL '5 minutes' AS active_since
+         NOW() - ($1::interval) AS active_since
      ),
      identity_stats AS (
        SELECT
@@ -173,7 +223,9 @@ export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
      ),
      visit_stats AS (
        SELECT
-         COUNT(*) AS page_views,
+         COUNT(*) FILTER (WHERE v.event_type = 'view') AS page_views,
+         COUNT(*) FILTER (WHERE v.event_type = 'download' OR v.path LIKE '%?download=1') AS visit_downloads,
+         COUNT(*) FILTER (WHERE v.event_type = 'copy') AS visit_copies,
          COUNT(DISTINCT (
            vi.session_id || ':' ||
            CASE
@@ -184,22 +236,36 @@ export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
              ELSE NULL
            END
          )) FILTER (
-           WHERE v.path LIKE '/api/files/%'
-              OR v.path LIKE '/files/%'
-              OR v.path LIKE '/api/pdfs/%'
-              OR v.path LIKE '/texts/%'
+           WHERE v.event_type = 'view'
+             AND (
+               v.path LIKE '/api/files/%'
+               OR v.path LIKE '/files/%'
+               OR v.path LIKE '/api/pdfs/%'
+               OR v.path LIKE '/texts/%'
+             )
          ) AS unique_content_views
        FROM visitor_page_visits v
        JOIN visitor_identities vi ON vi.id = v.visitor_id
+     ),
+     file_totals AS (
+       SELECT COALESCE(SUM(download_count), 0) AS stored_downloads FROM stored_files
+     ),
+     text_totals AS (
+       SELECT COALESCE(SUM(copy_count), 0) AS stored_copies FROM text_entries
      )
      SELECT
        i.total_visitors,
        i.today_visitors,
        i.active_visitors,
        v.unique_content_views,
-       v.page_views
+       v.page_views,
+       GREATEST(v.visit_downloads, f.stored_downloads) AS total_downloads,
+       GREATEST(v.visit_copies, t.stored_copies) AS total_copies
      FROM identity_stats i
-     CROSS JOIN visit_stats v`
+     CROSS JOIN visit_stats v
+     CROSS JOIN file_totals f
+     CROSS JOIN text_totals t`,
+    [`${ACTIVE_VISITOR_WINDOW_SECONDS} seconds`]
   );
 
   const row = result.rows[0];
@@ -209,7 +275,9 @@ export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
     todayVisitors: Number(row?.today_visitors ?? 0),
     activeVisitors: Number(row?.active_visitors ?? 0),
     uniqueContentViews: Number(row?.unique_content_views ?? 0),
-    pageViews: Number(row?.page_views ?? 0)
+    pageViews: Number(row?.page_views ?? 0),
+    totalDownloads: Number(row?.total_downloads ?? 0),
+    totalCopies: Number(row?.total_copies ?? 0)
   };
 }
 
@@ -217,6 +285,8 @@ function emptyContentAnalytics(): ContentAnalytics {
   return {
     totalViews: 0,
     uniqueViews: 0,
+    downloads: 0,
+    copies: 0,
     lastViewed: null
   };
 }
@@ -224,6 +294,8 @@ function emptyContentAnalytics(): ContentAnalytics {
 function mapContentRow(row?: {
   total_views: string;
   unique_views: string;
+  downloads?: string;
+  copies?: string;
   last_viewed: Date | null;
 }): ContentAnalytics {
   if (!row) {
@@ -233,6 +305,8 @@ function mapContentRow(row?: {
   return {
     totalViews: Number(row.total_views ?? 0),
     uniqueViews: Number(row.unique_views ?? 0),
+    downloads: Number(row.downloads ?? 0),
+    copies: Number(row.copies ?? 0),
     lastViewed: row.last_viewed ? row.last_viewed.toISOString() : null
   };
 }
@@ -257,11 +331,15 @@ export async function getContentAnalytics(paths: string[]): Promise<ContentAnaly
   const result = await queryDatabase<{
     total_views: string;
     unique_views: string;
+    downloads: string;
+    copies: string;
     last_viewed: Date | null;
   }>(
     `SELECT
-       COUNT(*) AS total_views,
-       COUNT(DISTINCT vi.session_id) AS unique_views,
+       COUNT(*) FILTER (WHERE v.event_type = 'view') AS total_views,
+       COUNT(DISTINCT vi.session_id) FILTER (WHERE v.event_type = 'view') AS unique_views,
+       COUNT(*) FILTER (WHERE v.event_type = 'download' OR v.path LIKE '%?download=1') AS downloads,
+       COUNT(*) FILTER (WHERE v.event_type = 'copy') AS copies,
        MAX(v.created_at) AS last_viewed
      FROM visitor_page_visits v
      JOIN visitor_identities vi ON vi.id = v.visitor_id
@@ -281,6 +359,8 @@ export async function getAllContentAnalyticsMaps(): Promise<{
     content_id: string;
     total_views: string;
     unique_views: string;
+    downloads: string;
+    copies: string;
     last_viewed: Date | null;
   }>(
     `SELECT
@@ -290,8 +370,10 @@ export async function getAllContentAnalyticsMaps(): Promise<{
          WHEN v.path LIKE '/files/%' THEN split_part(regexp_replace(v.path, '\\?.*$', ''), '/', 3)
          WHEN v.path LIKE '/texts/%' THEN split_part(v.path, '/', 3)
        END AS content_id,
-       COUNT(*) AS total_views,
-       COUNT(DISTINCT vi.session_id) AS unique_views,
+       COUNT(*) FILTER (WHERE v.event_type = 'view') AS total_views,
+       COUNT(DISTINCT vi.session_id) FILTER (WHERE v.event_type = 'view') AS unique_views,
+       COUNT(*) FILTER (WHERE v.event_type = 'download' OR v.path LIKE '%?download=1') AS downloads,
+       COUNT(*) FILTER (WHERE v.event_type = 'copy') AS copies,
        MAX(v.created_at) AS last_viewed
      FROM visitor_page_visits v
      JOIN visitor_identities vi ON vi.id = v.visitor_id
@@ -326,102 +408,299 @@ export async function getTextAnalyticsMap() {
 }
 
 export async function getTopViewedFiles(limit = 5): Promise<TopContentAnalytics[]> {
-  const result = await queryDatabase<{ id: string; title: string; total_views: string; unique_views: string; last_viewed: Date | null }>(
+  const result = await queryDatabase<{
+    id: string;
+    title: string;
+    total_views: string;
+    unique_views: string;
+    downloads: string;
+    copies: string;
+    last_viewed: Date | null;
+  }>(
     `WITH file_stats AS (
        SELECT
          CASE
-           WHEN path LIKE '/api/files/%' THEN split_part(regexp_replace(path, '\\?.*$', ''), '/', 4)
-           WHEN path LIKE '/files/%' THEN split_part(regexp_replace(path, '\\?.*$', ''), '/', 3)
+           WHEN v.path LIKE '/api/files/%' THEN split_part(regexp_replace(v.path, '\\?.*$', ''), '/', 4)
+           WHEN v.path LIKE '/files/%' THEN split_part(regexp_replace(v.path, '\\?.*$', ''), '/', 3)
          END AS content_id,
-         COUNT(*) AS total_views,
-         COUNT(DISTINCT visitor_id) AS unique_views,
-         MAX(created_at) AS last_viewed
-       FROM visitor_page_visits
-       WHERE path LIKE '/api/files/%' OR path LIKE '/files/%'
+         COUNT(*) FILTER (WHERE v.event_type = 'view') AS total_views,
+         COUNT(DISTINCT vi.session_id) FILTER (WHERE v.event_type = 'view') AS unique_views,
+         COUNT(*) FILTER (WHERE v.event_type = 'download' OR v.path LIKE '%?download=1') AS downloads,
+         COUNT(*) FILTER (WHERE v.event_type = 'copy') AS copies,
+         MAX(v.created_at) AS last_viewed
+       FROM visitor_page_visits v
+       JOIN visitor_identities vi ON vi.id = v.visitor_id
+       WHERE v.path LIKE '/api/files/%' OR v.path LIKE '/files/%'
        GROUP BY content_id
      )
-     SELECT f.id, f.title, COALESCE(s.total_views, 0) AS total_views, COALESCE(s.unique_views, 0) AS unique_views, s.last_viewed
+     SELECT
+       f.id,
+       f.title,
+       COALESCE(s.total_views, 0) AS total_views,
+       COALESCE(s.unique_views, 0) AS unique_views,
+       GREATEST(COALESCE(s.downloads, 0), f.download_count) AS downloads,
+       COALESCE(s.copies, 0) AS copies,
+       s.last_viewed
      FROM stored_files f
      LEFT JOIN file_stats s ON s.content_id = f.id::text
-     ORDER BY COALESCE(s.total_views, 0) DESC, COALESCE(s.unique_views, 0) DESC, f.created_at DESC
+     ORDER BY COALESCE(s.total_views, 0) DESC, GREATEST(COALESCE(s.downloads, 0), f.download_count) DESC, f.created_at DESC
      LIMIT $1`,
     [limit]
   );
-  return result.rows.map(r => ({ id: r.id, title: r.title, ...mapContentRow(r) }));
+  return result.rows.map((r) => ({ id: r.id, title: r.title, ...mapContentRow(r) }));
 }
 
 export async function getTopViewedTexts(limit = 5): Promise<TopContentAnalytics[]> {
-  const result = await queryDatabase<{ id: string; title: string; total_views: string; unique_views: string; last_viewed: Date | null }>(
+  const result = await queryDatabase<{
+    id: string;
+    title: string;
+    total_views: string;
+    unique_views: string;
+    downloads: string;
+    copies: string;
+    last_viewed: Date | null;
+  }>(
     `WITH text_stats AS (
        SELECT
-         split_part(path, '/', 3) AS content_id,
-         COUNT(*) AS total_views,
-         COUNT(DISTINCT visitor_id) AS unique_views,
-         MAX(created_at) AS last_viewed
-       FROM visitor_page_visits
-       WHERE path LIKE '/texts/%'
+         split_part(v.path, '/', 3) AS content_id,
+         COUNT(*) FILTER (WHERE v.event_type = 'view') AS total_views,
+         COUNT(DISTINCT vi.session_id) FILTER (WHERE v.event_type = 'view') AS unique_views,
+         0::bigint AS downloads,
+         COUNT(*) FILTER (WHERE v.event_type = 'copy') AS copies,
+         MAX(v.created_at) AS last_viewed
+       FROM visitor_page_visits v
+       JOIN visitor_identities vi ON vi.id = v.visitor_id
+       WHERE v.path LIKE '/texts/%'
        GROUP BY content_id
      )
-     SELECT t.id, t.title, COALESCE(s.total_views, 0) AS total_views, COALESCE(s.unique_views, 0) AS unique_views, s.last_viewed
+     SELECT
+       t.id,
+       t.title,
+       COALESCE(s.total_views, 0) AS total_views,
+       COALESCE(s.unique_views, 0) AS unique_views,
+       0::bigint AS downloads,
+       GREATEST(COALESCE(s.copies, 0), t.copy_count) AS copies,
+       s.last_viewed
      FROM text_entries t
      LEFT JOIN text_stats s ON s.content_id = t.id::text
-     ORDER BY COALESCE(s.total_views, 0) DESC, COALESCE(s.unique_views, 0) DESC, t.created_at DESC
+     ORDER BY COALESCE(s.total_views, 0) DESC, GREATEST(COALESCE(s.copies, 0), t.copy_count) DESC, t.created_at DESC
      LIMIT $1`,
     [limit]
   );
-  return result.rows.map(r => ({ id: r.id, title: r.title, ...mapContentRow(r) }));
+  return result.rows.map((r) => ({ id: r.id, title: r.title, ...mapContentRow(r) }));
+}
+
+export async function getRecentVisitors(limit = 25): Promise<RecentVisitorItem[]> {
+  const result = await queryDatabase<{
+    id: string;
+    session_id: string;
+    first_seen_at: Date;
+    last_seen_at: Date;
+    unique_visit_count: number;
+    is_active: boolean;
+    page_count: string;
+  }>(
+    `SELECT
+       vi.id,
+       vi.session_id,
+       vi.first_seen_at,
+       vi.last_seen_at,
+       vi.unique_visit_count,
+       (vi.last_seen_at >= NOW() - ($2::interval)) AS is_active,
+       COUNT(v.id) FILTER (WHERE v.event_type = 'view') AS page_count
+     FROM visitor_identities vi
+     LEFT JOIN visitor_page_visits v ON v.visitor_id = vi.id
+     GROUP BY vi.id, vi.session_id, vi.first_seen_at, vi.last_seen_at, vi.unique_visit_count
+     ORDER BY vi.last_seen_at DESC
+     LIMIT $1`,
+    [limit, `${ACTIVE_VISITOR_WINDOW_SECONDS} seconds`]
+  );
+
+  return result.rows.map((row) => ({
+    id: row.id,
+    sessionLabel: `Visitor #${row.session_id.slice(0, 6).toUpperCase()}`,
+    firstSeenAt: row.first_seen_at.toISOString(),
+    lastSeenAt: row.last_seen_at.toISOString(),
+    uniqueVisitCount: row.unique_visit_count,
+    isActive: Boolean(row.is_active),
+    pageCount: Number(row.page_count ?? 0)
+  }));
+}
+
+export async function getAnalyticsTimeSeries(input: {
+  range: AnalyticsRange;
+  from?: string;
+  to?: string;
+}): Promise<{
+  points: TimeSeriesPoint[];
+  totals: { visitors: number; views: number; downloads: number; copies: number };
+}> {
+  const now = new Date();
+  let startDate: Date;
+  let endDate: Date = now;
+  let hourly = false;
+
+  if (input.range === "today") {
+    hourly = true;
+    startDate = new Date(now.getTime() - 23 * 60 * 60 * 1000);
+    startDate.setMinutes(0, 0, 0);
+  } else if (input.range === "7d") {
+    startDate = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000);
+  } else if (input.range === "90d") {
+    startDate = new Date(now.getTime() - 89 * 24 * 60 * 60 * 1000);
+  } else if (input.range === "custom" && input.from && input.to) {
+    const parsedFrom = new Date(input.from);
+    const parsedTo = new Date(input.to);
+    if (!Number.isNaN(parsedFrom.getTime()) && !Number.isNaN(parsedTo.getTime())) {
+      startDate = parsedFrom;
+      endDate = new Date(parsedTo.getTime() + 24 * 60 * 60 * 1000 - 1);
+      if (endDate.getTime() - startDate.getTime() <= 48 * 60 * 60 * 1000) {
+        hourly = true;
+      }
+    } else {
+      startDate = new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000);
+    }
+  } else {
+    startDate = new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000);
+  }
+
+  const bucketUnit = hourly ? "hour" : "day";
+  const stepInterval = hourly ? "1 hour" : "1 day";
+
+  const result = await queryDatabase<{
+    bucket: Date;
+    visitors: string;
+    views: string;
+    downloads: string;
+    copies: string;
+  }>(
+    `WITH series AS (
+       SELECT generate_series(
+         date_trunc($1, $2::timestamptz AT TIME ZONE 'Asia/Kolkata'),
+         date_trunc($1, $3::timestamptz AT TIME ZONE 'Asia/Kolkata'),
+         $4::interval
+       ) AS bucket_local
+     ),
+     events AS (
+       SELECT
+         date_trunc($1, v.created_at AT TIME ZONE 'Asia/Kolkata') AS bucket_local,
+         vi.session_id,
+         v.event_type,
+         v.path
+       FROM visitor_page_visits v
+       JOIN visitor_identities vi ON vi.id = v.visitor_id
+       WHERE v.created_at >= $2::timestamptz
+         AND v.created_at <= $3::timestamptz
+     )
+     SELECT
+       (s.bucket_local AT TIME ZONE 'Asia/Kolkata') AS bucket,
+       COUNT(DISTINCT e.session_id) AS visitors,
+       COUNT(e.session_id) FILTER (WHERE e.event_type = 'view') AS views,
+       COUNT(e.session_id) FILTER (WHERE e.event_type = 'download' OR e.path LIKE '%?download=1') AS downloads,
+       COUNT(e.session_id) FILTER (WHERE e.event_type = 'copy') AS copies
+     FROM series s
+     LEFT JOIN events e ON e.bucket_local = s.bucket_local
+     GROUP BY s.bucket_local
+     ORDER BY s.bucket_local ASC`,
+    [bucketUnit, startDate.toISOString(), endDate.toISOString(), stepInterval]
+  );
+
+  const labelFormatter = new Intl.DateTimeFormat(
+    "en-IN",
+    hourly
+      ? { hour: "2-digit", hour12: true, timeZone: "Asia/Kolkata" }
+      : { day: "2-digit", month: "short", timeZone: "Asia/Kolkata" }
+  );
+
+  const points: TimeSeriesPoint[] = result.rows.map((row) => ({
+    date: row.bucket.toISOString(),
+    label: labelFormatter.format(row.bucket),
+    visitors: Number(row.visitors ?? 0),
+    views: Number(row.views ?? 0),
+    downloads: Number(row.downloads ?? 0),
+    copies: Number(row.copies ?? 0)
+  }));
+
+  const totalsResult = await queryDatabase<{
+    visitors: string;
+    views: string;
+    downloads: string;
+    copies: string;
+  }>(
+    `SELECT
+       COUNT(DISTINCT vi.session_id) AS visitors,
+       COUNT(*) FILTER (WHERE v.event_type = 'view') AS views,
+       COUNT(*) FILTER (WHERE v.event_type = 'download' OR v.path LIKE '%?download=1') AS downloads,
+       COUNT(*) FILTER (WHERE v.event_type = 'copy') AS copies
+     FROM visitor_page_visits v
+     JOIN visitor_identities vi ON vi.id = v.visitor_id
+     WHERE v.created_at >= $1::timestamptz
+       AND v.created_at <= $2::timestamptz`,
+    [startDate.toISOString(), endDate.toISOString()]
+  );
+
+  const totalsRow = totalsResult.rows[0];
+  return {
+    points,
+    totals: {
+      visitors: Number(totalsRow?.visitors ?? 0),
+      views: Number(totalsRow?.views ?? 0),
+      downloads: Number(totalsRow?.downloads ?? 0),
+      copies: Number(totalsRow?.copies ?? 0)
+    }
+  };
 }
 
 export const getCachedAnalyticsSummary = unstable_cache(
   async () => getAnalyticsSummary(),
   ["dumpyard-analytics-summary"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );
 
 export const getCachedAllContentAnalyticsMaps = unstable_cache(
   async () => getAllContentAnalyticsMaps(),
   ["dumpyard-all-analytics-maps"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );
 
 export const getCachedFileAnalyticsMap = unstable_cache(
   async () => getFileAnalyticsMap(),
   ["dumpyard-file-analytics-map"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );
 
 export const getCachedTextAnalyticsMap = unstable_cache(
   async () => getTextAnalyticsMap(),
   ["dumpyard-text-analytics-map"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );
 
 export const getCachedTopViewedFiles = unstable_cache(
   async () => getTopViewedFiles(5),
   ["dumpyard-top-files"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );
 
 export const getCachedTopViewedTexts = unstable_cache(
   async () => getTopViewedTexts(5),
   ["dumpyard-top-texts"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );
 
 export const getCachedFileAnalytics = unstable_cache(
   async (id: string) => getContentAnalytics(getFileAnalyticsPaths(id)),
   ["dumpyard-file-analytics-item"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );
 
 export const getCachedTextAnalytics = unstable_cache(
   async (id: string) => getContentAnalytics(getTextAnalyticsPaths(id)),
   ["dumpyard-text-analytics-item"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );
 
 export const getCachedPdfAnalytics = unstable_cache(
   async (id: string) => getContentAnalytics(getPdfAnalyticsPaths(id)),
   ["dumpyard-pdf-analytics-item"],
-  { revalidate: 45, tags: ["analytics"] }
+  { revalidate: 30, tags: ["analytics"] }
 );

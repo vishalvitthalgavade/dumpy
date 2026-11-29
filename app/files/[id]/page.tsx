@@ -2,19 +2,24 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { DataNotice } from "@/components/DataNotice";
-import { DownloadIcon, EyeIcon, FileIcon, UserIcon } from "@/components/Icons";
+import { DownloadIcon, EyeIcon, FileIcon } from "@/components/Icons";
+import { RelatedResources } from "@/components/RelatedResources";
 import { SetupNotice } from "@/components/SetupNotice";
 import { TextReader } from "@/components/TextReader";
 import { getCachedFileAnalytics } from "@/lib/analytics";
-import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
 import {
   getCachedFileMeta,
   getCachedFileTextContent,
+  getRelatedResources,
   isValidUuid
 } from "@/lib/db";
-import { formatBytes, formatDate, formatShortDate } from "@/lib/format";
-import { isTextFile } from "@/lib/text-files";
+import { formatBytes, formatShortDate } from "@/lib/format";
+import {
+  countWordsAndLines,
+  getFileExtension,
+  isTextFile
+} from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
 
@@ -35,12 +40,13 @@ export default async function FileReaderPage({
     notFound();
   }
 
-  const [meta, admin, analytics] = await Promise.all([
+  const [meta, analytics] = await Promise.all([
     getCachedFileMeta(id).catch(() => undefined),
-    isAdmin().catch(() => false),
     getCachedFileAnalytics(id).catch(() => ({
       totalViews: 0,
       uniqueViews: 0,
+      downloads: 0,
+      copies: 0,
       lastViewed: null
     }))
   ]);
@@ -55,9 +61,20 @@ export default async function FileReaderPage({
   const canReadText =
     isTextFile(meta.fileName, meta.mimeType) && meta.sizeBytes <= MAX_INLINE_TEXT_BYTES;
 
-  const textContent = canReadText
-    ? await getCachedFileTextContent(id).catch(() => null)
-    : null;
+  const [textContent, related] = await Promise.all([
+    canReadText ? getCachedFileTextContent(id).catch(() => null) : Promise.resolve(null),
+    getRelatedResources({
+      excludeId: meta.id,
+      category: meta.category,
+      tags: meta.tags,
+      limit: 3
+    }).catch(() => ({ files: [], notes: [] }))
+  ]);
+
+  const ext = getFileExtension(meta.fileName);
+  const isMarkdown = ext === "md" || ext === "markdown";
+  const lineCount =
+    textContent !== null ? countWordsAndLines(textContent).lines : null;
 
   return (
     <main className="shell">
@@ -67,14 +84,14 @@ export default async function FileReaderPage({
           <div className="mark">D</div>
           <div>
             <h1>Dumpyard</h1>
-            <p>{admin ? formatDate(meta.createdAt) : formatShortDate(meta.createdAt)}</p>
+            <p>{formatShortDate(meta.createdAt)}</p>
           </div>
         </div>
         <nav className="nav">
-          <Link className="btn" href="/">
+          <Link className="btn compact" href="/">
             Back to shelf
           </Link>
-          <a className="btn" href={`/api/files/${meta.id}?download=1`}>
+          <a className="btn compact" href={`/api/files/${meta.id}?download=1`}>
             <DownloadIcon />
             Download
           </a>
@@ -86,24 +103,13 @@ export default async function FileReaderPage({
           <div className="resource-icon file-type-icon">
             <strong>{meta.fileName.split(".").pop()?.toUpperCase() || "FILE"}</strong>
           </div>
-          <span>
-            Saved {admin ? formatDate(meta.createdAt) : formatShortDate(meta.createdAt)}
-          </span>
-          {textContent !== null ? (
-            <span>{textContent.length.toLocaleString()} chars</span>
+          <span>{formatShortDate(meta.createdAt)}</span>
+          {lineCount !== null ? (
+            <span>{lineCount.toLocaleString()} lines</span>
           ) : null}
           <span>
             <EyeIcon /> {analytics.totalViews} views
           </span>
-          {admin ? (
-            <>
-              <span>{meta.fileName}</span>
-              <span>{formatBytes(meta.sizeBytes)}</span>
-              <span>
-                <UserIcon /> {analytics.uniqueViews} unique visitors
-              </span>
-            </>
-          ) : null}
         </div>
 
         <h2>{meta.title}</h2>
@@ -111,11 +117,11 @@ export default async function FileReaderPage({
         {textContent !== null ? (
           <TextReader
             content={textContent}
-            defaultMono
+            defaultMono={!isMarkdown}
             downloadFileName={meta.fileName}
             downloadHref={`/api/files/${meta.id}?download=1`}
-            sharePath={`/files/${meta.id}`}
-            showDetailedStats={admin}
+            resourceId={meta.id}
+            resourceType="file"
           />
         ) : (
           <div className="empty" style={{ marginTop: 18 }}>
@@ -143,6 +149,8 @@ export default async function FileReaderPage({
           </div>
         )}
       </article>
+
+      <RelatedResources files={related.files} notes={related.notes} />
     </main>
   );
 }

@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import {
   getAllContentAnalyticsMaps,
   getAnalyticsSummary,
-  getCachedAnalyticsSummary
+  getCachedAnalyticsSummary,
+  getRecentVisitors
 } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 
@@ -17,15 +18,17 @@ export async function GET(request: Request) {
       if (!(await isAdmin())) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
       }
-      const [summary, maps] = await Promise.all([
+      const [summary, maps, recentVisitors] = await Promise.all([
         getAnalyticsSummary(),
-        getAllContentAnalyticsMaps()
+        getAllContentAnalyticsMaps(),
+        getRecentVisitors(25)
       ]);
       return NextResponse.json(
         {
           summary,
           fileAnalytics: maps.files,
-          textAnalytics: maps.texts
+          textAnalytics: maps.texts,
+          recentVisitors
         },
         {
           headers: {

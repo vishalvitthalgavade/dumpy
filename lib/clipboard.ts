@@ -32,12 +32,16 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function downloadTextAsFile(fileName: string, content: string) {
+export function downloadTextAsFile(
+  fileName: string,
+  content: string,
+  mimeType = "text/plain;charset=utf-8"
+) {
   if (typeof window === "undefined") {
     return;
   }
 
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

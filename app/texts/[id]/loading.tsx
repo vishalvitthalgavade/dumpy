@@ -43,6 +43,7 @@ export default function ReaderLoading() {
 
   if (pendingNote) {
     const safeName = `${pendingNote.title.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").replace(/\s+/g, "-").slice(0, 60) || "note"}.txt`;
+    const lineCount = pendingNote.content.split(/\r\n|\r|\n/).length;
 
     return (
       <main className="shell">
@@ -69,8 +70,8 @@ export default function ReaderLoading() {
             <div className="resource-icon text-icon">
               <TextIcon />
             </div>
-            <span>Saved {formatShortDate(pendingNote.createdAt)}</span>
-            <span>{pendingNote.characterCount.toLocaleString()} chars</span>
+            <span>{formatShortDate(pendingNote.createdAt)}</span>
+            <span>{lineCount.toLocaleString()} lines</span>
             <span>
               <EyeIcon /> {pendingNote.views} views
             </span>
@@ -79,7 +80,6 @@ export default function ReaderLoading() {
           <TextReader
             content={pendingNote.content}
             downloadFileName={safeName}
-            sharePath={`/texts/${pendingNote.id}`}
           />
         </article>
       </main>

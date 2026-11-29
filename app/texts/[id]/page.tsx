@@ -2,14 +2,20 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { DataNotice } from "@/components/DataNotice";
-import { EyeIcon, TextIcon, UserIcon } from "@/components/Icons";
+import { EyeIcon, TextIcon } from "@/components/Icons";
+import { RelatedResources } from "@/components/RelatedResources";
 import { SetupNotice } from "@/components/SetupNotice";
 import { TextReader } from "@/components/TextReader";
 import { getCachedTextAnalytics } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
-import { getCachedTextEntry, isValidUuid } from "@/lib/db";
-import { formatDate, formatShortDate } from "@/lib/format";
+import {
+  getCachedTextEntry,
+  getRelatedResources,
+  isValidUuid
+} from "@/lib/db";
+import { formatShortDate } from "@/lib/format";
+import { countWordsAndLines } from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +49,8 @@ export default async function TextView({
     getCachedTextAnalytics(id).catch(() => ({
       totalViews: 0,
       uniqueViews: 0,
+      downloads: 0,
+      copies: 0,
       lastViewed: null
     }))
   ]);
@@ -51,9 +59,20 @@ export default async function TextView({
     return <DataNotice />;
   }
 
-  if (!entry) {
+  if (!entry || (entry.status === "draft" && !admin)) {
     notFound();
   }
+
+  const [related] = await Promise.all([
+    getRelatedResources({
+      excludeId: entry.id,
+      category: entry.category,
+      tags: entry.tags,
+      limit: 3
+    }).catch(() => ({ files: [], notes: [] }))
+  ]);
+
+  const { lines } = countWordsAndLines(entry.content);
 
   return (
     <main className="shell">
@@ -63,14 +82,14 @@ export default async function TextView({
           <div className="mark">D</div>
           <div>
             <h1>Dumpyard</h1>
-            <p>{admin ? formatDate(entry.createdAt) : formatShortDate(entry.createdAt)}</p>
+            <p>{formatShortDate(entry.createdAt)}</p>
           </div>
         </div>
         <nav className="nav">
-          <Link className="btn" href="/">
+          <Link className="btn compact" href="/">
             Back to shelf
           </Link>
-          <Link className="btn" href="/admin" prefetch={false}>
+          <Link className="btn compact" href="/admin" prefetch={false}>
             Admin
           </Link>
         </nav>
@@ -81,30 +100,22 @@ export default async function TextView({
           <div className="resource-icon text-icon">
             <TextIcon />
           </div>
-          <span>
-            Saved {admin ? formatDate(entry.createdAt) : formatShortDate(entry.createdAt)}
-          </span>
-          {admin && entry.updatedAt !== entry.createdAt ? (
-            <span>Updated {formatDate(entry.updatedAt)}</span>
-          ) : null}
-          <span>{entry.characterCount.toLocaleString()} chars</span>
+          <span>{formatShortDate(entry.createdAt)}</span>
+          <span>{lines.toLocaleString()} lines</span>
           <span>
             <EyeIcon /> {analytics.totalViews} views
           </span>
-          {admin ? (
-            <span>
-              <UserIcon /> {analytics.uniqueViews} unique visitors
-            </span>
-          ) : null}
         </div>
         <h2>{entry.title}</h2>
         <TextReader
           content={entry.content}
           downloadFileName={safeTextFileName(entry.title)}
-          sharePath={`/texts/${entry.id}`}
-          showDetailedStats={admin}
+          resourceId={entry.id}
+          resourceType="note"
         />
       </article>
+
+      <RelatedResources files={related.files} notes={related.notes} />
     </main>
   );
 }

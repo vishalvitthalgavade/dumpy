@@ -1,18 +1,23 @@
 import { revalidatePath, revalidateTag } from "next/cache";
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
-import { createFile } from "@/lib/db";
-
-const MAX_DB_FILE_SIZE = 10 * 1024 * 1024;
+import {
+  createFile,
+  getSiteSettings,
+  logAdminActivity
+} from "@/lib/db";
+import { checkRateLimit, getClientIpHash } from "@/lib/rate-limit";
+import {
+  normalizeCategory,
+  normalizeTags,
+  sanitizeFileName,
+  sanitizeTextInput,
+  validateUploadFile
+} from "@/lib/security";
 
 function titleFromFileName(fileName: string) {
   const lastDot = fileName.lastIndexOf(".");
   return lastDot > 0 ? fileName.slice(0, lastDot) : fileName;
-}
-
-function sanitizeFileName(rawName: string) {
-  const base = rawName.split(/[\\/]/).pop()?.trim() ?? "";
-  return base.replace(/[\u0000-\u001f]/g, "").slice(0, 255);
 }
 
 export async function POST(request: Request) {
@@ -25,10 +30,29 @@ export async function POST(request: Request) {
     );
   }
 
+  const ipHash = getClientIpHash(request.headers);
+  const limit = checkRateLimit(`upload:${ipHash}`, 40, 60 * 1000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "Too many uploads. Please wait a moment." },
+      { status: 429 }
+    );
+  }
+
   try {
-    const formData = await request.formData();
+    const [formData, settings] = await Promise.all([
+      request.formData(),
+      getSiteSettings()
+    ]);
+
     const uploaded = formData.get("file");
-    const rawTitle = String(formData.get("title") ?? "").trim();
+    const rawTitle = sanitizeTextInput(String(formData.get("title") ?? ""), 140);
+    const description = sanitizeTextInput(
+      String(formData.get("description") ?? ""),
+      400
+    );
+    const category = normalizeCategory(String(formData.get("category") ?? ""));
+    const tags = normalizeTags(String(formData.get("tags") ?? ""));
 
     if (!(uploaded instanceof File)) {
       return NextResponse.json(
@@ -38,24 +62,19 @@ export async function POST(request: Request) {
     }
 
     const fileName = sanitizeFileName(uploaded.name);
-    if (!fileName) {
-      return NextResponse.json(
-        { error: "Choose a file with a valid filename." },
-        { status: 400 }
-      );
-    }
+    const maxDbMb = Math.min(10, settings.maxUploadMb);
+    const validation = validateUploadFile({
+      fileName,
+      mimeType: uploaded.type || "application/octet-stream",
+      sizeBytes: uploaded.size,
+      maxUploadMb: maxDbMb,
+      allowedExtensions: settings.allowedExtensions
+    });
 
-    if (uploaded.size <= 0) {
+    if (!validation.ok) {
       return NextResponse.json(
-        { error: "Cannot upload an empty file." },
-        { status: 400 }
-      );
-    }
-
-    if (uploaded.size > MAX_DB_FILE_SIZE) {
-      return NextResponse.json(
-        { error: "Database uploads are limited to 10 MB per file." },
-        { status: 413 }
+        { error: validation.error },
+        { status: validation.status }
       );
     }
 
@@ -65,12 +84,24 @@ export async function POST(request: Request) {
       fileName,
       mimeType: uploaded.type || "application/octet-stream",
       sizeBytes: uploaded.size,
+      description,
+      category,
+      tags,
       data
     });
 
     if (!created) {
       throw new Error("The file metadata could not be saved.");
     }
+
+    await logAdminActivity({
+      action: "file_upload",
+      targetType: "file",
+      targetId: created.id,
+      summary: `Uploaded file "${created.title}" (${created.fileName})`,
+      actor: settings.adminDisplayName,
+      ipHash
+    });
 
     revalidateTag("files", { expire: 0 });
     revalidatePath("/");

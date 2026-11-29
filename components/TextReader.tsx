@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CopyTextButton } from "@/components/CopyTextButton";
-import { CheckIcon, CopyIcon, DownloadIcon } from "@/components/Icons";
+import {
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon
+} from "@/components/Icons";
+import { useToast } from "@/components/ToastProvider";
 import { copyToClipboard, downloadTextAsFile } from "@/lib/clipboard";
-import { countWordsAndLines } from "@/lib/text-files";
 
 type FontSize = "sm" | "md" | "lg";
 
@@ -36,35 +39,35 @@ function getReaderSizeSnapshot(): FontSize {
 }
 
 export function TextReader({
+  resourceId,
+  resourceType = "note",
   content,
   downloadFileName,
   downloadHref,
-  defaultMono = false,
-  sharePath,
-  showDetailedStats = false
+  defaultMono = false
 }: {
+  resourceId?: string;
+  resourceType?: "note" | "file";
   content: string;
   downloadFileName: string;
   downloadHref?: string;
   defaultMono?: boolean;
-  sharePath: string;
-  showDetailedStats?: boolean;
 }) {
+  const { toast } = useToast();
   const fontSize = useSyncExternalStore(
     subscribeReaderSize,
     getReaderSizeSnapshot,
     () => "md" as FontSize
   );
   const [mono, setMono] = useState(defaultMono);
-  const [wrap, setWrap] = useState(true);
   const [showLines, setShowLines] = useState(defaultMono);
-  const [linkCopied, setLinkCopied] = useState(false);
+  const [textCopied, setTextCopied] = useState(false);
 
   useEffect(() => {
-    if (!linkCopied) return;
-    const timer = window.setTimeout(() => setLinkCopied(false), 1600);
+    if (!textCopied) return;
+    const timer = window.setTimeout(() => setTextCopied(false), 1600);
     return () => window.clearTimeout(timer);
-  }, [linkCopied]);
+  }, [textCopied]);
 
   function updateFontSize(next: FontSize) {
     try {
@@ -75,39 +78,40 @@ export function TextReader({
     }
   }
 
-  async function handleCopyLink() {
-    const ok = await copyToClipboard(`${window.location.origin}${sharePath}`);
+  async function handleCopyText() {
+    const ok = await copyToClipboard(content);
     if (ok) {
-      setLinkCopied(true);
+      setTextCopied(true);
+      toast("Copied full text to clipboard");
+      if (resourceId) {
+        fetch("/api/analytics/copy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: resourceId, type: resourceType }),
+          keepalive: true
+        }).catch(() => undefined);
+      }
+    } else {
+      toast("Could not access clipboard", "error");
     }
   }
 
-  const stats = useMemo(() => countWordsAndLines(content), [content]);
   const lines = useMemo(() => content.split(/\r\n|\r|\n/), [content]);
+  const baseName = downloadFileName.replace(/\.(txt|md)$/i, "") || "note";
 
   return (
     <div className="reader-shell">
-      {showDetailedStats ? (
-        <div className="reader-stats" aria-label="Text statistics">
-          <span>{stats.words.toLocaleString()} words</span>
-          <span aria-hidden="true">•</span>
-          <span>{stats.lines.toLocaleString()} lines</span>
-          <span aria-hidden="true">•</span>
-          <span>{stats.characters.toLocaleString()} chars</span>
-          <span aria-hidden="true">•</span>
-          <span>~{stats.readingMinutes} min read</span>
-        </div>
-      ) : null}
-
       <div className="document-toolbar reader-toolbar">
         <div className="reader-primary-actions">
-          <CopyTextButton
-            className="btn primary"
-            content={content}
-            copiedLabel="Copied text!"
-            label="Copy full text"
-            showLabel
-          />
+          <button
+            className={textCopied ? "btn primary copied" : "btn primary"}
+            onClick={handleCopyText}
+            type="button"
+          >
+            {textCopied ? <CheckIcon /> : <CopyIcon />}
+            <span>{textCopied ? "Copied!" : "Copy full text"}</span>
+          </button>
+
           {downloadHref ? (
             <a className="btn" href={downloadHref}>
               <DownloadIcon />
@@ -116,21 +120,13 @@ export function TextReader({
           ) : (
             <button
               className="btn"
-              onClick={() => downloadTextAsFile(downloadFileName, content)}
+              onClick={() => downloadTextAsFile(`${baseName}.txt`, content)}
               type="button"
             >
               <DownloadIcon />
-              Save .txt
+              Download .txt
             </button>
           )}
-          <button
-            className={linkCopied ? "btn copied" : "btn"}
-            onClick={handleCopyLink}
-            type="button"
-          >
-            {linkCopied ? <CheckIcon /> : <CopyIcon />}
-            <span>{linkCopied ? "Link copied" : "Copy link"}</span>
-          </button>
         </div>
 
         <div className="reader-controls" role="group" aria-label="Reading options">
@@ -163,7 +159,6 @@ export function TextReader({
           >
             {mono ? "Mono" : "Sans"}
           </button>
-
           <button
             aria-pressed={showLines}
             className={showLines ? "btn compact active-pill" : "btn compact"}
@@ -172,21 +167,12 @@ export function TextReader({
           >
             Lines
           </button>
-
-          <button
-            aria-pressed={wrap}
-            className={wrap ? "btn compact active-pill" : "btn compact"}
-            onClick={() => setWrap((prev) => !prev)}
-            type="button"
-          >
-            {wrap ? "Wrap" : "No wrap"}
-          </button>
         </div>
       </div>
 
       {showLines ? (
         <div
-          className={`note-body reader-body size-${fontSize} ${mono ? "is-mono" : ""} ${wrap ? "is-wrap" : "is-nowrap"} has-lines`}
+          className={`note-body reader-body size-${fontSize} ${mono ? "is-mono" : ""} is-wrap has-lines`}
         >
           {lines.map((line, index) => (
             <div className="reader-line" key={index}>
@@ -199,7 +185,7 @@ export function TextReader({
         </div>
       ) : (
         <div
-          className={`note-body reader-body size-${fontSize} ${mono ? "is-mono" : ""} ${wrap ? "is-wrap" : "is-nowrap"}`}
+          className={`note-body reader-body size-${fontSize} ${mono ? "is-mono" : ""} is-wrap`}
         >
           {content}
         </div>

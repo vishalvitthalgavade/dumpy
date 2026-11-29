@@ -1,250 +1,378 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { DeleteButton } from "@/components/DeleteButton";
+import { useMemo, useState } from "react";
+import { ConfirmModal } from "@/components/ConfirmModal";
+import { FilePreviewModal } from "@/components/FilePreviewModal";
 import {
-  CheckIcon,
-  CopyIcon,
   DownloadIcon,
   EditIcon,
   EyeIcon,
   FileIcon,
-  SearchIcon,
-  TextIcon
+  TrashIcon,
+  UserIcon
 } from "@/components/Icons";
+import { useToast } from "@/components/ToastProvider";
 import type { ContentAnalytics } from "@/lib/analytics";
-import { copyToClipboard } from "@/lib/clipboard";
+import { downloadTextAsFile } from "@/lib/clipboard";
 import type { StoredFile } from "@/lib/db";
 import { formatBytes, formatDate } from "@/lib/format";
-import { isTextFile } from "@/lib/text-files";
+import { getFileExtension } from "@/lib/text-files";
 
-type AdminFileSort = "newest" | "oldest" | "views" | "largest";
+type FileSort = "newest" | "oldest" | "largest" | "views" | "downloads" | "title";
 
-const PAGE_SIZE = 30;
-
-function fileKind(name: string) {
-  const ext = name.split(".").pop()?.toUpperCase() || "FILE";
-  return ext.length > 5 ? "FILE" : ext;
-}
+const EMPTY_STATS: ContentAnalytics = {
+  totalViews: 0,
+  uniqueViews: 0,
+  downloads: 0,
+  copies: 0,
+  lastViewed: null
+};
 
 export function AdminFileList({
-  analyticsById,
-  onDelete,
-  deletingIds,
-  deleteError,
-  files
+  files,
+  analytics,
+  onDeleted,
+  onBulkDeleted
 }: {
-  analyticsById: Record<string, ContentAnalytics>;
-  onDelete: (id: string) => void;
-  deletingIds?: Set<string>;
-  deleteError?: string;
   files: StoredFile[];
+  analytics: Record<string, ContentAnalytics>;
+  onDeleted: (id: string) => void;
+  onBulkDeleted: (ids: string[]) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [sortOrder, setSortOrder] = useState<AdminFileSort>("newest");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const { toast } = useToast();
+  const [sortBy, setSortBy] = useState<FileSort>("newest");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<
+    { type: "single"; file: StoredFile } | { type: "bulk"; ids: string[] } | null
+  >(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [previewFile, setPreviewFile] = useState<StoredFile | null>(null);
 
-  useEffect(() => {
-    if (!copiedId) return;
-    const timer = window.setTimeout(() => setCopiedId(null), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copiedId]);
-
-  const filtered = useMemo(() => {
-    const cleanQuery = query.trim().toLowerCase();
-    const matches = !cleanQuery
-      ? files
-      : files.filter((file) =>
-          `${file.title} ${file.fileName}`.toLowerCase().includes(cleanQuery)
+  const visible = useMemo(() => {
+    return [...files].sort((a, b) => {
+      if (sortBy === "oldest") return a.createdAt.localeCompare(b.createdAt);
+      if (sortBy === "largest") return b.sizeBytes - a.sizeBytes;
+      if (sortBy === "title") return a.title.localeCompare(b.title);
+      if (sortBy === "downloads") {
+        const da = Math.max(a.downloadCount, analytics[a.id]?.downloads ?? 0);
+        const db = Math.max(b.downloadCount, analytics[b.id]?.downloads ?? 0);
+        return db - da;
+      }
+      if (sortBy === "views") {
+        return (
+          (analytics[b.id]?.totalViews ?? 0) -
+          (analytics[a.id]?.totalViews ?? 0)
         );
+      }
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  }, [analytics, files, sortBy]);
 
-    const sorted = [...matches];
-    if (sortOrder === "oldest") {
-      sorted.sort(
-        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-      );
-    } else if (sortOrder === "views") {
-      sorted.sort(
-        (a, b) =>
-          (analyticsById[b.id]?.totalViews ?? 0) -
-          (analyticsById[a.id]?.totalViews ?? 0)
-      );
-    } else if (sortOrder === "largest") {
-      sorted.sort((a, b) => b.sizeBytes - a.sizeBytes);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const allVisibleSelected =
+    visible.length > 0 && visible.every((file) => selectedSet.has(file.id));
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAllVisible() {
+    if (allVisibleSelected) {
+      const visibleIds = new Set(visible.map((f) => f.id));
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.has(id)));
     } else {
-      sorted.sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-    }
-    return sorted;
-  }, [files, query, sortOrder, analyticsById]);
-
-  const visibleFiles = filtered.slice(0, visibleLimit);
-  const hasMore = filtered.length > visibleLimit;
-
-  async function handleCopyLink(file: StoredFile) {
-    const path = isTextFile(file.fileName, file.mimeType)
-      ? `/files/${file.id}`
-      : `/api/files/${file.id}`;
-    const ok = await copyToClipboard(`${window.location.origin}${path}`);
-    if (ok) {
-      setCopiedId(file.id);
+      const merged = new Set([...selectedIds, ...visible.map((f) => f.id)]);
+      setSelectedIds(Array.from(merged));
     }
   }
 
+  async function executeSingleDelete(file: StoredFile) {
+    setDeletingId(file.id);
+    try {
+      const response = await fetch(`/api/files/${file.id}`, {
+        method: "DELETE"
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(payload?.error || "Could not delete file.");
+      }
+      setConfirmTarget(null);
+      setSelectedIds((prev) => prev.filter((id) => id !== file.id));
+      onDeleted(file.id);
+      toast(`Deleted "${file.title}".`, "success");
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not delete file.",
+        "error"
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  async function executeBulkDelete(ids: string[]) {
+    setBulkBusy(true);
+    try {
+      const response = await fetch("/api/files/bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", ids })
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(payload?.error || "Bulk delete failed.");
+      }
+      setConfirmTarget(null);
+      setSelectedIds([]);
+      onBulkDeleted(ids);
+      toast(`Deleted ${ids.length} files.`, "success");
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Bulk delete failed.",
+        "error"
+      );
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  function handleExportSelected(format: "csv" | "json") {
+    const picked = files.filter((f) => selectedSet.has(f.id));
+    const list = picked.length > 0 ? picked : visible;
+    if (format === "json") {
+      downloadTextAsFile(
+        "dumpyard-files.json",
+        JSON.stringify(list, null, 2),
+        "application/json;charset=utf-8"
+      );
+      toast(`Exported ${list.length} files as JSON.`, "info");
+      return;
+    }
+
+    const escapeCsv = (val: string | number) =>
+      `"${String(val).replace(/"/g, '""')}"`;
+    const header = [
+      "id",
+      "title",
+      "fileName",
+      "sizeBytes",
+      "downloads",
+      "views",
+      "createdAt"
+    ].join(",");
+    const rows = list.map((f) =>
+      [
+        escapeCsv(f.id),
+        escapeCsv(f.title),
+        escapeCsv(f.fileName),
+        f.sizeBytes,
+        Math.max(f.downloadCount, analytics[f.id]?.downloads ?? 0),
+        analytics[f.id]?.totalViews ?? 0,
+        escapeCsv(f.createdAt)
+      ].join(",")
+    );
+    downloadTextAsFile(
+      "dumpyard-files.csv",
+      [header, ...rows].join("\n"),
+      "text/csv;charset=utf-8"
+    );
+    toast(`Exported ${list.length} files as CSV.`, "info");
+  }
+
   return (
-    <section className="management-section" id="admin-files">
-      <div className="section-title">
-        <div>
-          <p className="kicker">File vault</p>
-          <h3>Manage Files</h3>
-        </div>
-        <span className="count-badge">{files.length} stored</span>
+    <div className="manage-block">
+      <div className="filter-bar">
+        <select
+          aria-label="Sort files"
+          className="input compact-select"
+          onChange={(event) => setSortBy(event.target.value as FileSort)}
+          value={sortBy}
+        >
+          <option value="newest">Newest</option>
+          <option value="downloads">Most downloaded</option>
+          <option value="views">Most viewed</option>
+          <option value="largest">Largest size</option>
+          <option value="oldest">Oldest</option>
+          <option value="title">Title A-Z</option>
+        </select>
+
+        <button
+          className="btn compact"
+          onClick={() => handleExportSelected("csv")}
+          type="button"
+        >
+          Export CSV
+        </button>
       </div>
 
-      {deleteError ? (
-        <p className="toast error shelf-error-toast" role="alert">
-          {deleteError}
-        </p>
-      ) : null}
-
-      {files.length > 0 ? (
-        <div className="shelf-toolbar">
-          <label className="search-field">
-            <SearchIcon />
-            <span className="sr-only">Search files</span>
+      {visible.length > 0 ? (
+        <div className="bulk-select-strip">
+          <label className="checkbox-label">
             <input
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setVisibleLimit(PAGE_SIZE);
-              }}
-              placeholder="Filter by title or filename"
-              type="search"
-              value={query}
+              checked={allVisibleSelected}
+              onChange={toggleSelectAllVisible}
+              type="checkbox"
             />
+            <span>Select all visible ({visible.length})</span>
           </label>
-          <select
-            aria-label="Sort stored files"
-            className="sort-select"
-            onChange={(event) => setSortOrder(event.target.value as AdminFileSort)}
-            value={sortOrder}
-          >
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
-            <option value="views">Most viewed</option>
-            <option value="largest">Largest first</option>
-          </select>
+          {selectedIds.length > 0 ? (
+            <div className="bulk-bar">
+              <strong>{selectedIds.length} selected</strong>
+              <button
+                className="btn compact"
+                disabled={bulkBusy}
+                onClick={() => handleExportSelected("json")}
+                type="button"
+              >
+                Export JSON
+              </button>
+              <button
+                className="btn compact danger-btn"
+                disabled={bulkBusy}
+                onClick={() =>
+                  setConfirmTarget({ type: "bulk", ids: selectedIds })
+                }
+                type="button"
+              >
+                <TrashIcon />
+                Delete Selected
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
-      <div className="pdf-list">
-        {visibleFiles.length ? (
-          visibleFiles.map((file) => {
-            const textReadable = isTextFile(file.fileName, file.mimeType);
-            const busy = deletingIds?.has(file.id) ?? false;
+      {visible.length === 0 ? (
+        <div className="empty-box">No files uploaded yet.</div>
+      ) : (
+        <div className="manage-list">
+          {visible.map((file) => {
+            const stats = analytics[file.id] ?? EMPTY_STATS;
+            const downloads = Math.max(file.downloadCount, stats.downloads);
+            const ext = getFileExtension(file.fileName).toUpperCase() || "FILE";
+            const checked = selectedSet.has(file.id);
+
             return (
-              <article className="card content-card admin-card" key={file.id}>
-                <div className="resource-icon file-type-icon">
-                  <strong>{fileKind(file.fileName)}</strong>
-                </div>
-                <div className="card-copy">
-                  <h4>{file.title}</h4>
-                  <p>{file.fileName}</p>
+              <article
+                className={`manage-card ${checked ? "selected" : ""}`}
+                key={file.id}
+              >
+                <div className="manage-info">
+                  <div className="manage-title-row">
+                    <input
+                      aria-label={`Select ${file.title}`}
+                      checked={checked}
+                      className="manage-checkbox"
+                      onChange={() => toggleSelect(file.id)}
+                      type="checkbox"
+                    />
+                    <div className="resource-icon file-type-icon small">
+                      <FileIcon />
+                    </div>
+                    <h3>{file.title}</h3>
+                    <span className="type-pill">{ext}</span>
+                  </div>
+
                   <div className="meta-row">
+                    <span>{file.fileName}</span>
                     <span>{formatBytes(file.sizeBytes)}</span>
-                    <span>Uploaded {formatDate(file.createdAt)}</span>
+                    <span>{formatDate(file.createdAt)}</span>
                     <span>
-                      <EyeIcon /> {analyticsById[file.id]?.totalViews ?? 0} views
-                      {" · "}
-                      {analyticsById[file.id]?.uniqueViews ?? 0} unique
+                      <EyeIcon /> {stats.totalViews} views
+                    </span>
+                    <span>
+                      <DownloadIcon /> {downloads} downloads
+                    </span>
+                    <span>
+                      <UserIcon /> {stats.uniqueViews} unique
                     </span>
                   </div>
                 </div>
-                <div className="card-actions admin-card-actions">
-                  {textReadable ? (
-                    <Link
-                      aria-label="Read text file"
-                      className="icon-btn primary"
-                      href={`/files/${file.id}`}
-                      prefetch={false}
-                      title="Read text file"
-                    >
-                      <TextIcon />
-                    </Link>
-                  ) : (
-                    <a
-                      aria-label="Open file"
-                      className="icon-btn primary"
-                      href={`/api/files/${file.id}`}
-                      title="Open file"
-                    >
-                      <EyeIcon />
-                    </a>
-                  )}
+
+                <div className="manage-actions">
                   <button
-                    aria-label={copiedId === file.id ? "Link copied" : "Copy link"}
-                    className={copiedId === file.id ? "icon-btn copied" : "icon-btn"}
-                    onClick={() => handleCopyLink(file)}
-                    title={copiedId === file.id ? "Copied!" : "Copy link"}
+                    className="btn compact"
+                    onClick={() => setPreviewFile(file)}
                     type="button"
                   >
-                    {copiedId === file.id ? <CheckIcon /> : <CopyIcon />}
+                    <EyeIcon />
+                    Preview
                   </button>
                   <Link
-                    aria-label="Edit file"
-                    className="icon-btn"
+                    className="btn compact"
                     href={`/admin/files/${file.id}/edit`}
-                    prefetch={false}
-                    title="Edit file"
                   >
                     <EditIcon />
+                    Edit
                   </Link>
                   <a
-                    aria-label="Download file"
-                    className="btn compact"
+                    aria-label={`Download ${file.title}`}
+                    className="icon-btn"
                     href={`/api/files/${file.id}?download=1`}
-                    title="Download file"
                   >
                     <DownloadIcon />
-                    <span className="hide-xs-label">Download</span>
                   </a>
-                  <DeleteButton
-                    busy={busy}
-                    label="file"
-                    onConfirm={() => onDelete(file.id)}
-                  />
+                  <button
+                    aria-label={`Delete ${file.title}`}
+                    className="icon-btn danger"
+                    disabled={deletingId === file.id}
+                    onClick={() => setConfirmTarget({ type: "single", file })}
+                    type="button"
+                  >
+                    <TrashIcon />
+                  </button>
                 </div>
               </article>
             );
-          })
-        ) : (
-          <div className="empty">
-            <FileIcon className="empty-icon" />
-            <strong>
-              {files.length === 0 ? "No files stored yet" : "No matches found"}
-            </strong>
-            <span>
-              {files.length === 0
-                ? "Your uploaded files will appear here."
-                : "Try a different title or filename."}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {hasMore ? (
-        <div className="shelf-pagination">
-          <button
-            className="btn compact"
-            onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
-            type="button"
-          >
-            Show more ({filtered.length - visibleLimit} remaining)
-          </button>
+          })}
         </div>
+      )}
+
+      {confirmTarget ? (
+        <ConfirmModal
+          busy={Boolean(deletingId) || bulkBusy}
+          confirmLabel={
+            confirmTarget.type === "bulk"
+              ? `Delete ${confirmTarget.ids.length} files`
+              : "Delete file"
+          }
+          danger
+          description={
+            confirmTarget.type === "bulk"
+              ? `Permanently delete ${confirmTarget.ids.length} selected files from storage and analytics links? This cannot be undone.`
+              : `Permanently delete "${confirmTarget.file.title}" (${confirmTarget.file.fileName})? This cannot be undone.`
+          }
+          onCancel={() => setConfirmTarget(null)}
+          onConfirm={() => {
+            if (confirmTarget.type === "single") {
+              executeSingleDelete(confirmTarget.file);
+            } else {
+              executeBulkDelete(confirmTarget.ids);
+            }
+          }}
+          open
+          title={
+            confirmTarget.type === "bulk"
+              ? "Delete selected files?"
+              : "Delete file?"
+          }
+        />
       ) : null}
-    </section>
+
+      {previewFile ? (
+        <FilePreviewModal
+          file={previewFile}
+          onClose={() => setPreviewFile(null)}
+        />
+      ) : null}
+    </div>
   );
 }

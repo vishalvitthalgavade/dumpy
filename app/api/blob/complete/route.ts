@@ -1,10 +1,16 @@
 import { del, head } from "@vercel/blob";
-import { NextResponse } from "next/server";
 import { revalidatePath, revalidateTag } from "next/cache";
+import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
-import { createFile } from "@/lib/db";
-
-const MAX_FILE_SIZE = 200 * 1024 * 1024;
+import { createFile, getSiteSettings, logAdminActivity } from "@/lib/db";
+import { getClientIpHash } from "@/lib/rate-limit";
+import {
+  normalizeCategory,
+  normalizeTags,
+  sanitizeFileName,
+  sanitizeTextInput,
+  validateUploadFile
+} from "@/lib/security";
 
 function titleFromFileName(fileName: string) {
   const lastDot = fileName.lastIndexOf(".");
@@ -14,32 +20,69 @@ function titleFromFileName(fileName: string) {
 export async function POST(request: Request) {
   try {
     await requireAdmin();
-    const body = await request.json() as {
-      url?: unknown;
-      fileName?: unknown;
-      title?: unknown;
-    };
+    const [body, settings] = await Promise.all([
+      request.json() as Promise<{
+        url?: unknown;
+        fileName?: unknown;
+        title?: unknown;
+        description?: unknown;
+        category?: unknown;
+        tags?: unknown;
+      }>,
+      getSiteSettings()
+    ]);
+
     const url = typeof body.url === "string" ? body.url : "";
-    const fileName = typeof body.fileName === "string" ? body.fileName.trim() : "";
-    const title = typeof body.title === "string" ? body.title.trim() : "";
+    const fileName = sanitizeFileName(
+      typeof body.fileName === "string" ? body.fileName : ""
+    );
+    const title = sanitizeTextInput(
+      typeof body.title === "string" ? body.title : "",
+      140
+    );
+    const description = sanitizeTextInput(
+      typeof body.description === "string" ? body.description : "",
+      400
+    );
+    const category = normalizeCategory(
+      typeof body.category === "string" ? body.category : ""
+    );
+    const tags = normalizeTags(body.tags);
 
     let blobUrl: URL;
     try {
       blobUrl = new URL(url);
     } catch {
-      return NextResponse.json({ error: "The uploaded file could not be verified." }, { status: 400 });
+      return NextResponse.json(
+        { error: "The uploaded file could not be verified." },
+        { status: 400 }
+      );
     }
-    if (blobUrl.protocol !== "https:" || !blobUrl.hostname.endsWith(".public.blob.vercel-storage.com")) {
-      return NextResponse.json({ error: "The uploaded file could not be verified." }, { status: 400 });
-    }
-    if (!fileName || fileName.length > 255 || /[\\/\u0000-\u001f]/.test(fileName)) {
-      return NextResponse.json({ error: "Choose a file with a valid filename." }, { status: 400 });
+    if (
+      blobUrl.protocol !== "https:" ||
+      !blobUrl.hostname.endsWith(".public.blob.vercel-storage.com")
+    ) {
+      return NextResponse.json(
+        { error: "The uploaded file could not be verified." },
+        { status: 400 }
+      );
     }
 
     const metadata = await head(url);
-    if (metadata.size <= 0 || metadata.size > MAX_FILE_SIZE) {
-      await del(url);
-      return NextResponse.json({ error: "Files must be 200 MB or smaller." }, { status: 413 });
+    const validation = validateUploadFile({
+      fileName,
+      mimeType: metadata.contentType || "application/octet-stream",
+      sizeBytes: metadata.size,
+      maxUploadMb: Math.max(settings.maxUploadMb, 200),
+      allowedExtensions: settings.allowedExtensions
+    });
+
+    if (!validation.ok) {
+      await del(url).catch(() => undefined);
+      return NextResponse.json(
+        { error: validation.error },
+        { status: validation.status }
+      );
     }
 
     let created: Awaited<ReturnType<typeof createFile>> = null;
@@ -49,13 +92,27 @@ export async function POST(request: Request) {
         fileName,
         mimeType: metadata.contentType || "application/octet-stream",
         sizeBytes: metadata.size,
+        description,
+        category,
+        tags,
         blobUrl: url
       });
     } catch (error) {
-      await del(url).catch((cleanupError) => console.error("[upload] orphan cleanup failed", cleanupError));
+      await del(url).catch((cleanupError) =>
+        console.error("[upload] orphan cleanup failed", cleanupError)
+      );
       throw error;
     }
     if (!created) throw new Error("The file metadata could not be saved.");
+
+    await logAdminActivity({
+      action: "file_upload",
+      targetType: "file",
+      targetId: created.id,
+      summary: `Uploaded file "${created.title}" (${created.fileName})`,
+      actor: settings.adminDisplayName,
+      ipHash: getClientIpHash(request.headers)
+    });
 
     revalidateTag("files", { expire: 0 });
     revalidatePath("/");
@@ -64,7 +121,12 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("[upload] Could not finalize uploaded file", error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Could not save the uploaded file." },
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Could not save the uploaded file."
+      },
       { status: 400 }
     );
   }

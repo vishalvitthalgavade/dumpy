@@ -1,5 +1,6 @@
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { cookies } from "next/headers";
+import { getAdminPasswordHash } from "@/lib/db";
 
 const COOKIE_NAME = "dumpyard_admin";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
@@ -41,6 +42,26 @@ function safeEqual(left: string, right: string) {
   );
 }
 
+export function hashAdminPassword(password: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const derived = scryptSync(normalizeSecret(password), salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyHashedPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") {
+    return false;
+  }
+  const [, salt, hexHash] = parts;
+  if (!salt || !hexHash) {
+    return false;
+  }
+  const derived = scryptSync(normalizeSecret(password), salt, 64);
+  const expected = Buffer.from(hexHash, "hex");
+  return derived.length === expected.length && timingSafeEqual(derived, expected);
+}
+
 export async function isAdmin() {
   const cookieStore = await cookies();
   const session = cookieStore.get(COOKIE_NAME)?.value;
@@ -62,13 +83,25 @@ export async function requireAdmin() {
   }
 }
 
-export function verifyPassword(password: string) {
+export function verifyEnvPassword(password: string) {
   const expected = process.env.ADMIN_PASSWORD;
   if (!expected) {
     throw new Error("ADMIN_PASSWORD is not configured.");
   }
 
   return safeEqual(normalizeSecret(password), normalizeSecret(expected));
+}
+
+export async function verifyPassword(password: string): Promise<boolean> {
+  try {
+    const dbHash = await getAdminPasswordHash();
+    if (dbHash) {
+      return verifyHashedPassword(password, dbHash);
+    }
+  } catch {
+    // Fall back to environment password if settings query fails during bootstrap
+  }
+  return verifyEnvPassword(password);
 }
 
 export async function createAdminSession() {

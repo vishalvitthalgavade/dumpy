@@ -8,18 +8,6 @@ type Theme = "light" | "dark";
 const THEME_KEY = "dumpyard-theme";
 const themeListeners = new Set<() => void>();
 
-function getThemeSnapshot(): Theme {
-  try {
-    const saved = window.localStorage.getItem(THEME_KEY);
-    if (saved === "dark" || saved === "light") {
-      return saved;
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return "dark";
-}
-
 function subscribeTheme(callback: () => void) {
   themeListeners.add(callback);
   const onStorage = (event: StorageEvent) => {
@@ -32,7 +20,11 @@ function subscribeTheme(callback: () => void) {
   };
 }
 
-export function ThemeToggle() {
+export function ThemeToggle({
+  defaultTheme = "dark"
+}: {
+  defaultTheme?: Theme;
+}) {
   const mounted = useSyncExternalStore(
     () => () => undefined,
     () => true,
@@ -40,8 +32,18 @@ export function ThemeToggle() {
   );
   const theme = useSyncExternalStore(
     subscribeTheme,
-    getThemeSnapshot,
-    () => "dark" as Theme
+    () => {
+      try {
+        const saved = window.localStorage.getItem(THEME_KEY);
+        if (saved === "dark" || saved === "light") {
+          return saved;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return defaultTheme;
+    },
+    () => defaultTheme
   );
 
   function toggleTheme() {

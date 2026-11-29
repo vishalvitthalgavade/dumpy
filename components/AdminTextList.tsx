@@ -1,221 +1,293 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { DeleteButton } from "@/components/DeleteButton";
+import { useMemo, useState } from "react";
+import { ConfirmModal } from "@/components/ConfirmModal";
+import { CopyTextButton } from "@/components/CopyTextButton";
 import {
-  CheckIcon,
-  CopyIcon,
+  DownloadIcon,
   EditIcon,
   EyeIcon,
-  SearchIcon,
-  TextIcon
+  TextIcon,
+  TrashIcon,
+  UserIcon
 } from "@/components/Icons";
+import { useToast } from "@/components/ToastProvider";
 import type { ContentAnalytics } from "@/lib/analytics";
-import { copyToClipboard } from "@/lib/clipboard";
-import type { TextEntry } from "@/lib/db";
+import { downloadTextAsFile } from "@/lib/clipboard";
+import type { NoteStatus, TextEntry } from "@/lib/db";
 import { formatDate } from "@/lib/format";
+import { countWordsAndLines } from "@/lib/text-files";
 
-type AdminTextSort = "newest" | "oldest" | "views" | "longest";
+type NoteSort = "newest" | "oldest" | "views" | "copies" | "longest" | "title";
 
-const PAGE_SIZE = 30;
+const EMPTY_STATS: ContentAnalytics = {
+  totalViews: 0,
+  uniqueViews: 0,
+  downloads: 0,
+  copies: 0,
+  lastViewed: null
+};
 
 export function AdminTextList({
-  analyticsById,
-  onDelete,
-  deletingIds,
-  deleteError,
-  entries
+  texts,
+  analytics,
+  onDeleted,
+  onUpdated
 }: {
-  analyticsById: Record<string, ContentAnalytics>;
-  onDelete: (id: string) => void;
-  deletingIds?: Set<string>;
-  deleteError?: string;
-  entries: TextEntry[];
+  texts: TextEntry[];
+  analytics: Record<string, ContentAnalytics>;
+  onDeleted: (id: string) => void;
+  onUpdated: (entry: TextEntry) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [sortOrder, setSortOrder] = useState<AdminTextSort>("newest");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const { toast } = useToast();
+  const [statusFilter, setStatusFilter] = useState<"all" | NoteStatus>("all");
+  const [sortBy, setSortBy] = useState<NoteSort>("newest");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<TextEntry | null>(null);
 
-  useEffect(() => {
-    if (!copiedId) return;
-    const timer = window.setTimeout(() => setCopiedId(null), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copiedId]);
+  const visible = useMemo(() => {
+    const filtered = texts.filter((entry) => {
+      if (statusFilter !== "all" && entry.status !== statusFilter) return false;
+      return true;
+    });
 
-  const filtered = useMemo(() => {
-    const cleanQuery = query.trim().toLowerCase();
-    const matches = !cleanQuery
-      ? entries
-      : entries.filter((entry) =>
-          `${entry.title} ${entry.contentPreview}`.toLowerCase().includes(cleanQuery)
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "oldest") return a.createdAt.localeCompare(b.createdAt);
+      if (sortBy === "longest") return b.content.length - a.content.length;
+      if (sortBy === "title") return a.title.localeCompare(b.title);
+      if (sortBy === "copies") {
+        const ca = Math.max(a.copyCount, analytics[a.id]?.copies ?? 0);
+        const cb = Math.max(b.copyCount, analytics[b.id]?.copies ?? 0);
+        return cb - ca;
+      }
+      if (sortBy === "views") {
+        return (
+          (analytics[b.id]?.totalViews ?? 0) -
+          (analytics[a.id]?.totalViews ?? 0)
         );
+      }
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  }, [analytics, sortBy, statusFilter, texts]);
 
-    const sorted = [...matches];
-    if (sortOrder === "oldest") {
-      sorted.sort(
-        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  async function handleDeleteConfirm(entry: TextEntry) {
+    setBusyId(entry.id);
+    try {
+      const response = await fetch(`/api/texts/${entry.id}`, {
+        method: "DELETE"
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(payload?.error || "Could not delete note.");
+      }
+      setConfirmDelete(null);
+      onDeleted(entry.id);
+      toast(`Deleted note "${entry.title}".`, "success");
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not delete note.",
+        "error"
       );
-    } else if (sortOrder === "views") {
-      sorted.sort(
-        (a, b) =>
-          (analyticsById[b.id]?.totalViews ?? 0) -
-          (analyticsById[a.id]?.totalViews ?? 0)
-      );
-    } else if (sortOrder === "longest") {
-      sorted.sort((a, b) => b.characterCount - a.characterCount);
-    } else {
-      sorted.sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-    }
-    return sorted;
-  }, [entries, query, sortOrder, analyticsById]);
-
-  const visibleEntries = filtered.slice(0, visibleLimit);
-  const hasMore = filtered.length > visibleLimit;
-
-  async function handleCopyText(entry: TextEntry) {
-    const ok = await copyToClipboard(entry.content);
-    if (ok) {
-      setCopiedId(entry.id);
+    } finally {
+      setBusyId(null);
     }
   }
 
+  async function handleToggleStatus(entry: TextEntry) {
+    const nextStatus: NoteStatus =
+      entry.status === "draft" ? "published" : "draft";
+    setBusyId(entry.id);
+    try {
+      const response = await fetch(`/api/texts/${entry.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: entry.title,
+          description: entry.description,
+          content: entry.content,
+          category: entry.category,
+          tags: entry.tags,
+          status: nextStatus
+        })
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        entry?: TextEntry;
+        error?: string;
+      } | null;
+      if (!response.ok || !payload?.entry) {
+        throw new Error(payload?.error || "Could not update status.");
+      }
+      onUpdated(payload.entry);
+      toast(
+        nextStatus === "published"
+          ? `Published "${entry.title}".`
+          : `Moved "${entry.title}" to drafts.`,
+        "success"
+      );
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not update status.",
+        "error"
+      );
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function exportNoteTxt(entry: TextEntry) {
+    const base =
+      entry.title
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "note";
+    downloadTextAsFile(`${base}.txt`, entry.content);
+    toast(`Exported "${entry.title}" as .txt.`, "info");
+  }
+
   return (
-    <section className="management-section" id="admin-texts">
-      <div className="section-title">
-        <div>
-          <p className="kicker">Content</p>
-          <h3>Manage Texts</h3>
+    <div className="manage-block">
+      <div className="filter-bar">
+        <div className="segmented" role="tablist">
+          {(["all", "published", "draft"] as const).map((status) => (
+            <button
+              aria-selected={statusFilter === status}
+              className={`seg-btn ${statusFilter === status ? "active" : ""}`}
+              key={status}
+              onClick={() => setStatusFilter(status)}
+              role="tab"
+              type="button"
+            >
+              {status === "all"
+                ? `All (${texts.length})`
+                : status === "published"
+                  ? `Published (${texts.filter((t) => t.status === "published").length})`
+                  : `Drafts (${texts.filter((t) => t.status === "draft").length})`}
+            </button>
+          ))}
         </div>
-        <span className="count-badge">{entries.length} saved</span>
+
+        <select
+          aria-label="Sort notes"
+          className="input compact-select"
+          onChange={(event) => setSortBy(event.target.value as NoteSort)}
+          value={sortBy}
+        >
+          <option value="newest">Newest</option>
+          <option value="views">Most viewed</option>
+          <option value="copies">Most copied</option>
+          <option value="longest">Longest</option>
+          <option value="oldest">Oldest</option>
+          <option value="title">Title A-Z</option>
+        </select>
       </div>
 
-      {deleteError ? (
-        <p className="toast error shelf-error-toast" role="alert">
-          {deleteError}
-        </p>
-      ) : null}
-
-      {entries.length > 0 ? (
-        <div className="shelf-toolbar">
-          <label className="search-field">
-            <SearchIcon />
-            <span className="sr-only">Search text entries</span>
-            <input
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setVisibleLimit(PAGE_SIZE);
-              }}
-              placeholder="Filter by headline or content"
-              type="search"
-              value={query}
-            />
-          </label>
-          <select
-            aria-label="Sort text entries"
-            className="sort-select"
-            onChange={(event) => setSortOrder(event.target.value as AdminTextSort)}
-            value={sortOrder}
-          >
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
-            <option value="views">Most viewed</option>
-            <option value="longest">Longest first</option>
-          </select>
+      {visible.length === 0 ? (
+        <div className="empty-box">
+          {texts.length === 0
+            ? "No notes saved yet."
+            : "No notes in this status filter."}
         </div>
-      ) : null}
+      ) : (
+        <div className="manage-list">
+          {visible.map((entry) => {
+            const stats = analytics[entry.id] ?? EMPTY_STATS;
+            const copies = Math.max(entry.copyCount, stats.copies);
+            const counts = countWordsAndLines(entry.content);
 
-      <div className="pdf-list">
-        {visibleEntries.length ? (
-          visibleEntries.map((entry) => {
-            const busy = deletingIds?.has(entry.id) ?? false;
             return (
-              <article className="card content-card admin-card" key={entry.id}>
-                <div className="resource-icon text-icon">
-                  <TextIcon />
-                </div>
-                <div className="card-copy">
-                  <h4>{entry.title}</h4>
-                  <p>
-                    {entry.contentPreview.slice(0, 110)}
-                    {entry.characterCount > 110 ? "..." : ""}
-                  </p>
+              <article className="manage-card" key={entry.id}>
+                <div className="manage-info">
+                  <div className="manage-title-row">
+                    <div className="resource-icon text-icon small">
+                      <TextIcon />
+                    </div>
+                    <h3>{entry.title}</h3>
+                    <span className={`status-badge status-${entry.status}`}>
+                      {entry.status === "draft" ? "Draft" : "Published"}
+                    </span>
+                  </div>
+
                   <div className="meta-row">
-                    <span>{entry.characterCount.toLocaleString()} chars</span>
-                    <span>Saved {formatDate(entry.createdAt)}</span>
+                    <span>{formatDate(entry.createdAt)}</span>
+                    <span>{counts.words.toLocaleString()} words</span>
+                    <span>{counts.characters.toLocaleString()} chars</span>
                     <span>
-                      <EyeIcon /> {analyticsById[entry.id]?.totalViews ?? 0} views
-                      {" · "}
-                      {analyticsById[entry.id]?.uniqueViews ?? 0} unique
+                      <EyeIcon /> {stats.totalViews} views
+                    </span>
+                    <span>{copies} copies</span>
+                    <span>
+                      <UserIcon /> {stats.uniqueViews} unique
                     </span>
                   </div>
                 </div>
-                <div className="card-actions admin-card-actions">
-                  <Link
-                    aria-label="View text"
-                    className="icon-btn primary"
-                    href={`/texts/${entry.id}`}
-                    prefetch={false}
-                    title="Read text"
-                  >
-                    <EyeIcon />
-                  </Link>
+
+                <div className="manage-actions">
                   <button
-                    aria-label={copiedId === entry.id ? "Text copied" : "Copy text"}
-                    className={copiedId === entry.id ? "icon-btn copied" : "icon-btn"}
-                    onClick={() => handleCopyText(entry)}
-                    title={copiedId === entry.id ? "Copied!" : "Copy text"}
+                    className="btn compact"
+                    disabled={busyId === entry.id}
+                    onClick={() => handleToggleStatus(entry)}
                     type="button"
                   >
-                    {copiedId === entry.id ? <CheckIcon /> : <CopyIcon />}
+                    {entry.status === "draft" ? "Publish" : "Unpublish"}
                   </button>
+                  <Link className="btn compact" href={`/texts/${entry.id}`}>
+                    <EyeIcon />
+                    Read
+                  </Link>
                   <Link
-                    aria-label="Edit text"
-                    className="icon-btn"
+                    className="btn compact"
                     href={`/admin/texts/${entry.id}/edit`}
-                    prefetch={false}
-                    title="Edit text"
                   >
                     <EditIcon />
+                    Edit
                   </Link>
-                  <DeleteButton
-                    busy={busy}
-                    label="text"
-                    onConfirm={() => onDelete(entry.id)}
+                  <button
+                    aria-label={`Export ${entry.title} as .txt`}
+                    className="icon-btn"
+                    onClick={() => exportNoteTxt(entry)}
+                    title="Export .txt"
+                    type="button"
+                  >
+                    <DownloadIcon />
+                  </button>
+                  <CopyTextButton
+                    className="icon-btn"
+                    content={entry.content}
+                    label={`Copy ${entry.title}`}
+                    showLabel={false}
                   />
+                  <button
+                    aria-label={`Delete ${entry.title}`}
+                    className="icon-btn danger"
+                    disabled={busyId === entry.id}
+                    onClick={() => setConfirmDelete(entry)}
+                    type="button"
+                  >
+                    <TrashIcon />
+                  </button>
                 </div>
               </article>
             );
-          })
-        ) : (
-          <div className="empty">
-            <TextIcon className="empty-icon" />
-            <strong>
-              {entries.length === 0 ? "No text entries yet" : "No matches found"}
-            </strong>
-            <span>
-              {entries.length === 0
-                ? "Saved entries will appear here."
-                : "Try another headline or phrase."}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {hasMore ? (
-        <div className="shelf-pagination">
-          <button
-            className="btn compact"
-            onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
-            type="button"
-          >
-            Show more ({filtered.length - visibleLimit} remaining)
-          </button>
+          })}
         </div>
+      )}
+
+      {confirmDelete ? (
+        <ConfirmModal
+          busy={busyId === confirmDelete.id}
+          confirmLabel="Delete note"
+          danger
+          description={`Permanently delete "${confirmDelete.title}"? This action cannot be undone.`}
+          onCancel={() => setConfirmDelete(null)}
+          onConfirm={() => handleDeleteConfirm(confirmDelete)}
+          open
+          title="Delete note?"
+        />
       ) : null}
-    </section>
+    </div>
   );
 }

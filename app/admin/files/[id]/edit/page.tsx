@@ -1,8 +1,15 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { updateFileAction } from "@/app/actions";
+import { AdminFileReplace } from "@/components/AdminFileReplace";
 import { DataNotice } from "@/components/DataNotice";
-import { DownloadIcon, EditIcon, EyeIcon, FileIcon, UserIcon } from "@/components/Icons";
+import {
+  DownloadIcon,
+  EditIcon,
+  EyeIcon,
+  FileIcon,
+  UserIcon
+} from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { getCachedFileAnalytics } from "@/lib/analytics";
@@ -109,8 +116,14 @@ export default async function EditFile({
           <span>{file.fileName}</span>
           <span>{formatBytes(file.sizeBytes)}</span>
           <span>Uploaded {formatDate(file.createdAt)}</span>
+          {file.updatedAt && file.updatedAt !== file.createdAt ? (
+            <span>Modified {formatDate(file.updatedAt)}</span>
+          ) : null}
           <span>
             <EyeIcon /> {analytics.totalViews} views
+          </span>
+          <span>
+            <DownloadIcon /> {file.downloadCount} downloads
           </span>
           <span>
             <UserIcon /> {analytics.uniqueViews} unique visitors
@@ -119,28 +132,32 @@ export default async function EditFile({
 
         <form action={updateFileAction} className="form">
           <input name="id" type="hidden" value={file.id} />
-          <label className="field">
-            <span>Display Title</span>
-            <input
-              className="input"
-              defaultValue={file.title}
-              name="title"
-              required
-              type="text"
-            />
-          </label>
-          <label className="field">
-            <span>
-              Filename <em>(keep extension for type detection)</em>
-            </span>
-            <input
-              className="input"
-              defaultValue={file.fileName}
-              name="fileName"
-              required
-              type="text"
-            />
-          </label>
+
+          <div className="form-grid-2">
+            <label className="field">
+              <span>Display Title</span>
+              <input
+                className="input"
+                defaultValue={file.title}
+                name="title"
+                required
+                type="text"
+              />
+            </label>
+            <label className="field">
+              <span>
+                Filename <em>(keep extension for type detection)</em>
+              </span>
+              <input
+                className="input"
+                defaultValue={file.fileName}
+                name="fileName"
+                required
+                type="text"
+              />
+            </label>
+          </div>
+
           <div className="form-actions">
             <SubmitButton pendingLabel="Saving...">
               <EditIcon />
@@ -152,6 +169,8 @@ export default async function EditFile({
           </div>
         </form>
       </section>
+
+      <AdminFileReplace currentFileName={file.fileName} fileId={file.id} />
     </main>
   );
 }

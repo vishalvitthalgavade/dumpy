@@ -14,10 +14,7 @@ const pool = new Pool({
     : { rejectUnauthorized: false }
 });
 
-// NOTE: this must stay in sync with the schema created lazily by
-// lib/db.ts (ensureSchema). Running this script is optional in
-// development -- the app creates the same tables on first request --
-// but it lets you provision a fresh production database up front.
+// NOTE: Keep in sync with lib/db.ts (runSchemaInitialization).
 await pool.query(`
   CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -40,14 +37,26 @@ await pool.query(`
     size_bytes INTEGER NOT NULL,
     data BYTEA,
     blob_url TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'General',
+    tags TEXT[] NOT NULL DEFAULT '{}',
+    download_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
 
   ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS blob_url TEXT;
   ALTER TABLE stored_files ALTER COLUMN data DROP NOT NULL;
+  ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+  ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'General';
+  ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+  ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS download_count INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE stored_files ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
   CREATE INDEX IF NOT EXISTS stored_files_created_at_idx
     ON stored_files (created_at);
+  CREATE INDEX IF NOT EXISTS stored_files_category_idx
+    ON stored_files (category);
 
   INSERT INTO stored_files (id, title, file_name, mime_type, size_bytes, data, created_at)
   SELECT id, title, file_name, mime_type, size_bytes, data, created_at
@@ -64,10 +73,81 @@ await pool.query(`
   CREATE TABLE IF NOT EXISTS text_entries (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'General',
+    tags TEXT[] NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'published',
+    copy_count INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+
+  ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+  ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'General';
+  ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+  ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'published';
+  ALTER TABLE text_entries ADD COLUMN IF NOT EXISTS copy_count INTEGER NOT NULL DEFAULT 0;
+
+  CREATE INDEX IF NOT EXISTS text_entries_created_at_idx
+    ON text_entries (created_at DESC);
+  CREATE INDEX IF NOT EXISTS text_entries_status_idx
+    ON text_entries (status);
+  CREATE INDEX IF NOT EXISTS text_entries_category_idx
+    ON text_entries (category);
+
+  CREATE TABLE IF NOT EXISTS categories (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  INSERT INTO categories (name, slug, description)
+  VALUES
+    ('General', 'general', 'Shared resources and miscellaneous items'),
+    ('Documents', 'documents', 'PDFs, guides, manuals, and study handouts'),
+    ('Code & Snippets', 'code-snippets', 'Scripts, configurations, and technical notes'),
+    ('Study Notes', 'study-notes', 'Summaries, revision sheets, and reference texts'),
+    ('Media', 'media', 'Images, audio recordings, and video clips'),
+    ('Archives', 'archives', 'Compressed packages and resource bundles')
+  ON CONFLICT (name) DO NOTHING;
+
+  CREATE TABLE IF NOT EXISTS admin_activity_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT 'system',
+    target_id TEXT,
+    summary TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'admin',
+    ip_hash TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE INDEX IF NOT EXISTS admin_activity_logs_created_at_idx
+    ON admin_activity_logs (created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS site_settings (
+    id INTEGER PRIMARY KEY DEFAULT 1,
+    site_title TEXT NOT NULL DEFAULT 'Dumpyard',
+    site_tagline TEXT NOT NULL DEFAULT 'developed by a cheater for cheaters',
+    hero_eyebrow TEXT NOT NULL DEFAULT 'Shared Digital Library',
+    hero_heading TEXT NOT NULL DEFAULT 'Your resources, ready when you need them.',
+    hero_description TEXT NOT NULL DEFAULT 'Browse thoughtfully organized files and formatted notes. Preview documents, search globally, and copy content in one click.',
+    admin_display_name TEXT NOT NULL DEFAULT 'Admin',
+    admin_email TEXT NOT NULL DEFAULT '',
+    admin_password_hash TEXT,
+    max_upload_mb INTEGER NOT NULL DEFAULT 10,
+    allowed_extensions TEXT[] NOT NULL DEFAULT '{}',
+    default_theme TEXT NOT NULL DEFAULT 'dark',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT one_site_settings CHECK (id = 1)
+  );
+
+  INSERT INTO site_settings (id)
+  VALUES (1)
+  ON CONFLICT (id) DO NOTHING;
 
   CREATE TABLE IF NOT EXISTS visitor_identities (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -85,8 +165,11 @@ await pool.query(`
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     visitor_id UUID NOT NULL REFERENCES visitor_identities(id) ON DELETE CASCADE,
     path TEXT NOT NULL,
+    event_type TEXT NOT NULL DEFAULT 'view',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+
+  ALTER TABLE visitor_page_visits ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT 'view';
 
   CREATE INDEX IF NOT EXISTS visitor_page_visits_created_at_idx
     ON visitor_page_visits (created_at);
@@ -100,8 +183,8 @@ await pool.query(`
   CREATE INDEX IF NOT EXISTS visitor_page_visits_path_pattern_idx
     ON visitor_page_visits (path text_pattern_ops);
 
-  CREATE INDEX IF NOT EXISTS text_entries_created_at_idx
-    ON text_entries (created_at DESC);
+  CREATE INDEX IF NOT EXISTS visitor_page_visits_event_type_idx
+    ON visitor_page_visits (event_type, created_at);
 
   CREATE INDEX IF NOT EXISTS idx_visits_visitor_path
     ON visitor_page_visits (visitor_id, path);

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath, updateTag } from "next/cache";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { del } from "@vercel/blob";
@@ -14,10 +15,20 @@ import {
   createTextEntry,
   deleteFileReturning,
   deleteTextEntryReturning,
+  getSiteSettings,
+  logAdminActivity,
+  type NoteStatus,
   type TextEntry,
-  updateFileTitle,
+  updateFileMetadata,
   updateTextEntry
 } from "@/lib/db";
+import { checkRateLimit, getClientIpHash } from "@/lib/rate-limit";
+import {
+  normalizeCategory,
+  normalizeTags,
+  sanitizeFileName,
+  sanitizeTextInput
+} from "@/lib/security";
 
 export type ActionFeedbackState = {
   ok: boolean;
@@ -28,13 +39,35 @@ export type ActionFeedbackState = {
 };
 
 export async function loginAction(formData: FormData) {
-  const password = String(formData.get("password") ?? "");
+  const headerStore = await headers();
+  const ipHash = getClientIpHash(headerStore);
+  const limit = checkRateLimit(`login:${ipHash}`, 12, 15 * 60 * 1000);
+  if (!limit.allowed) {
+    redirect("/admin/login?error=rate");
+  }
 
-  if (!verifyPassword(password)) {
+  const password = String(formData.get("password") ?? "");
+  const matched = await verifyPassword(password);
+
+  if (!matched) {
+    await logAdminActivity({
+      action: "login_failed",
+      targetType: "auth",
+      summary: "Failed admin login attempt",
+      ipHash
+    });
     redirect("/admin/login?error=1");
   }
 
+  const settings = await getSiteSettings().catch(() => null);
   await createAdminSession();
+  await logAdminActivity({
+    action: "login",
+    targetType: "auth",
+    summary: "Signed in to admin dashboard",
+    actor: settings?.adminDisplayName ?? "Admin",
+    ipHash
+  });
   redirect("/admin");
 }
 
@@ -50,14 +83,19 @@ export async function createTextAction(formData: FormData) {
     redirect("/admin/login");
   }
 
-  const title = String(formData.get("title") ?? "").trim();
+  const title = sanitizeTextInput(String(formData.get("title") ?? ""), 160);
+  const description = sanitizeTextInput(String(formData.get("description") ?? ""), 400);
   const content = String(formData.get("content") ?? "").trim();
+  const category = normalizeCategory(String(formData.get("category") ?? ""));
+  const tags = normalizeTags(String(formData.get("tags") ?? ""));
+  const status: NoteStatus =
+    String(formData.get("status") ?? "") === "draft" ? "draft" : "published";
 
   if (!title || !content) {
     redirect("/admin?noteError=1");
   }
 
-  await createTextEntry({ title, content });
+  await createTextEntry({ title, description, content, category, tags, status });
 
   updateTag("texts");
   revalidatePath("/");
@@ -78,8 +116,13 @@ export async function createTextStateAction(
     };
   }
 
-  const title = String(formData.get("title") ?? "").trim();
+  const title = sanitizeTextInput(String(formData.get("title") ?? ""), 160);
+  const description = sanitizeTextInput(String(formData.get("description") ?? ""), 400);
   const content = String(formData.get("content") ?? "").trim();
+  const category = normalizeCategory(String(formData.get("category") ?? ""));
+  const tags = normalizeTags(String(formData.get("tags") ?? ""));
+  const status: NoteStatus =
+    String(formData.get("status") ?? "") === "draft" ? "draft" : "published";
 
   if (!title || !content) {
     return {
@@ -90,10 +133,25 @@ export async function createTextStateAction(
   }
 
   try {
-    const entry = await createTextEntry({ title, content });
+    const [entry, settings, headerStore] = await Promise.all([
+      createTextEntry({ title, description, content, category, tags, status }),
+      getSiteSettings().catch(() => null),
+      headers()
+    ]);
+
     if (!entry) {
       throw new Error("Could not create text entry.");
     }
+
+    await logAdminActivity({
+      action: "note_create",
+      targetType: "note",
+      targetId: entry.id,
+      summary: `Saved ${entry.status} note "${entry.title}"`,
+      actor: settings?.adminDisplayName ?? "Admin",
+      ipHash: getClientIpHash(headerStore)
+    });
+
     updateTag("texts");
     revalidatePath("/");
     revalidatePath("/admin");
@@ -121,14 +179,34 @@ export async function updateTextAction(formData: FormData) {
   }
 
   const id = String(formData.get("id") ?? "");
-  const title = String(formData.get("title") ?? "").trim();
+  const title = sanitizeTextInput(String(formData.get("title") ?? ""), 160);
+  const description = sanitizeTextInput(String(formData.get("description") ?? ""), 400);
   const content = String(formData.get("content") ?? "").trim();
+  const category = normalizeCategory(String(formData.get("category") ?? ""));
+  const tags = normalizeTags(String(formData.get("tags") ?? ""));
+  const status: NoteStatus =
+    String(formData.get("status") ?? "") === "draft" ? "draft" : "published";
 
   if (!id || !title || !content) {
     redirect(`/admin/texts/${id}/edit?error=1`);
   }
 
-  await updateTextEntry({ id, title, content });
+  const [updated, settings, headerStore] = await Promise.all([
+    updateTextEntry({ id, title, description, content, category, tags, status }),
+    getSiteSettings().catch(() => null),
+    headers()
+  ]);
+
+  if (updated) {
+    await logAdminActivity({
+      action: "note_update",
+      targetType: "note",
+      targetId: updated.id,
+      summary: `Updated note "${updated.title}" (${updated.status})`,
+      actor: settings?.adminDisplayName ?? "Admin",
+      ipHash: getClientIpHash(headerStore)
+    });
+  }
 
   updateTag("texts");
   revalidatePath("/");
@@ -164,19 +242,39 @@ export async function updateFileAction(formData: FormData) {
   }
 
   const id = String(formData.get("id") ?? "");
-  const title = String(formData.get("title") ?? "").trim();
-  const rawFileName = String(formData.get("fileName") ?? "").trim();
-  const cleanFileName = rawFileName
-    .split(/[\\/]/)
-    .pop()
-    ?.replace(/[\u0000-\u001f]/g, "")
-    .trim();
+  const title = sanitizeTextInput(String(formData.get("title") ?? ""), 140);
+  const cleanFileName = sanitizeFileName(String(formData.get("fileName") ?? ""));
+  const description = sanitizeTextInput(String(formData.get("description") ?? ""), 400);
+  const category = normalizeCategory(String(formData.get("category") ?? ""));
+  const tags = normalizeTags(String(formData.get("tags") ?? ""));
 
   if (!id || !title) {
     redirect(`/admin/files/${id}/edit?error=1`);
   }
 
-  await updateFileTitle(id, title, cleanFileName || undefined);
+  const [updated, settings, headerStore] = await Promise.all([
+    updateFileMetadata({
+      id,
+      title,
+      fileName: cleanFileName || undefined,
+      description,
+      category,
+      tags
+    }),
+    getSiteSettings().catch(() => null),
+    headers()
+  ]);
+
+  if (updated) {
+    await logAdminActivity({
+      action: "file_update",
+      targetType: "file",
+      targetId: updated.id,
+      summary: `Updated file metadata for "${updated.title}"`,
+      actor: settings?.adminDisplayName ?? "Admin",
+      ipHash: getClientIpHash(headerStore)
+    });
+  }
 
   updateTag("files");
   revalidatePath("/");

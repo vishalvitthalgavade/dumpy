@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { HighlightText } from "@/components/HighlightText";
 import {
   CheckIcon,
   CopyIcon,
@@ -11,21 +12,25 @@ import {
   TextIcon
 } from "@/components/Icons";
 import { MotionCard, MotionList, MotionPress } from "@/components/MotionPrimitives";
+import { useToast } from "@/components/ToastProvider";
 import type { ContentAnalytics } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import type { TextEntry } from "@/lib/db";
 import { formatShortDate } from "@/lib/format";
 
-type SortOrder = "newest" | "oldest" | "views" | "longest";
+type SortOrder = "newest" | "oldest" | "views" | "copies" | "longest";
 
-const PAGE_SIZE = 30;
+const PAGE_SIZE = 12;
 export const PENDING_NOTE_STORAGE_KEY = "dumpyard_pending_note";
 
 export type PendingNotePayload = {
   id: string;
   title: string;
+  description: string;
   content: string;
   characterCount: number;
+  category: string;
+  tags: string[];
   createdAt: string;
   views: number;
 };
@@ -38,21 +43,29 @@ export function TextShelf({
   entries: TextEntry[];
 }) {
   const router = useRouter();
+  const { toast } = useToast();
   const [query, setQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [copyError, setCopyError] = useState("");
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
-  const copyTimerRef = useRef<number | null>(null);
   const prefetchedRoutesRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!copiedId) return;
+    const timer = window.setTimeout(() => setCopiedId(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copiedId]);
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
-    const matches = !cleanQuery
-      ? entries
-      : entries.filter((entry) =>
-          `${entry.title} ${entry.content}`.toLowerCase().includes(cleanQuery)
-        );
+    const matches = entries.filter((entry) => {
+      if (!cleanQuery) {
+        return true;
+      }
+      return `${entry.title} ${entry.content}`
+        .toLowerCase()
+        .includes(cleanQuery);
+    });
 
     const sorted = [...matches];
     if (sortOrder === "oldest") {
@@ -65,6 +78,12 @@ export function TextShelf({
           (analyticsById[b.id]?.totalViews ?? 0) -
           (analyticsById[a.id]?.totalViews ?? 0)
       );
+    } else if (sortOrder === "copies") {
+      sorted.sort(
+        (a, b) =>
+          Math.max(b.copyCount, analyticsById[b.id]?.copies ?? 0) -
+          Math.max(a.copyCount, analyticsById[a.id]?.copies ?? 0)
+      );
     } else if (sortOrder === "longest") {
       sorted.sort((a, b) => b.characterCount - a.characterCount);
     } else {
@@ -73,7 +92,12 @@ export function TextShelf({
       );
     }
     return sorted;
-  }, [entries, query, sortOrder, analyticsById]);
+  }, [
+    entries,
+    query,
+    sortOrder,
+    analyticsById
+  ]);
 
   const visibleEntries = filtered.slice(0, visibleLimit);
   const hasMore = filtered.length > visibleLimit;
@@ -106,8 +130,11 @@ export function TextShelf({
       const payload: PendingNotePayload = {
         id: entry.id,
         title: entry.title,
+        description: entry.description,
         content: entry.content,
         characterCount: entry.characterCount,
+        category: entry.category,
+        tags: entry.tags,
         createdAt: entry.createdAt,
         views
       };
@@ -121,14 +148,18 @@ export function TextShelf({
   }
 
   async function copyText(entry: TextEntry) {
-    setCopyError("");
     const ok = await copyToClipboard(entry.content);
     if (ok) {
-      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
       setCopiedId(entry.id);
-      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1600);
+      toast(`Copied "${entry.title}"`);
+      fetch("/api/analytics/copy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: entry.id, type: "note" }),
+        keepalive: true
+      }).catch(() => undefined);
     } else {
-      setCopyError("Could not access clipboard. Tap the eye icon to copy manually.");
+      toast("Could not access clipboard. Tap the eye icon to copy.", "error");
     }
   }
 
@@ -139,8 +170,8 @@ export function TextShelf({
           <p className="kicker">Notes</p>
           <h3>Text Shelf</h3>
         </div>
-        <span className="muted" aria-live="polite">
-          {filtered.length} saved
+        <span className="count-badge" aria-live="polite">
+          {filtered.length} published
         </span>
       </div>
 
@@ -153,7 +184,7 @@ export function TextShelf({
               setQuery(event.target.value);
               setVisibleLimit(PAGE_SIZE);
             }}
-            placeholder="Type a headline or phrase"
+            placeholder="Search headline or content"
             type="search"
             value={query}
           />
@@ -167,15 +198,10 @@ export function TextShelf({
           <option value="newest">Newest first</option>
           <option value="oldest">Oldest first</option>
           <option value="views">Most viewed</option>
+          <option value="copies">Most copied</option>
           <option value="longest">Longest first</option>
         </select>
       </div>
-
-      {copyError ? (
-        <p className="toast error shelf-error-toast" role="alert">
-          {copyError}
-        </p>
-      ) : null}
 
       <div className="pdf-list">
         {visibleEntries.length === 0 ? (
@@ -187,7 +213,7 @@ export function TextShelf({
             <span>
               {entries.length === 0
                 ? "Saved text will appear here with a readable preview."
-                : "Try another headline or phrase."}
+                : "Try another headline or search phrase."}
             </span>
           </div>
         ) : (
@@ -196,6 +222,8 @@ export function TextShelf({
               const analytics = analyticsById[entry.id] ?? {
                 totalViews: 0,
                 uniqueViews: 0,
+                downloads: 0,
+                copies: 0,
                 lastViewed: null
               };
               const isCopied = copiedId === entry.id;
@@ -220,7 +248,7 @@ export function TextShelf({
                         }}
                         prefetch={false}
                       >
-                        {entry.title}
+                        <HighlightText query={query} text={entry.title} />
                       </Link>
                     </h4>
                     <Link
@@ -236,8 +264,14 @@ export function TextShelf({
                       prefetch={false}
                     >
                       <p>
-                        {entry.contentPreview}
-                        {entry.characterCount > entry.contentPreview.length ? "..." : ""}
+                        <HighlightText
+                          query={query}
+                          text={`${entry.contentPreview}${
+                            entry.characterCount > entry.contentPreview.length
+                              ? "..."
+                              : ""
+                          }`}
+                        />
                       </p>
                     </Link>
                     <div className="public-meta-row">
@@ -253,7 +287,7 @@ export function TextShelf({
                   <div className="card-actions">
                     <MotionPress>
                       <Link
-                        aria-label="Read full text"
+                        aria-label="View note"
                         className="icon-btn primary"
                         href={href}
                         onClick={() => stashPendingNote(entry, analytics.totalViews)}
@@ -264,7 +298,7 @@ export function TextShelf({
                           stashPendingNote(entry, analytics.totalViews);
                         }}
                         prefetch={false}
-                        title="Read full text"
+                        title="View note"
                       >
                         <EyeIcon />
                       </Link>
@@ -295,7 +329,7 @@ export function TextShelf({
             onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
             type="button"
           >
-            Show more ({filtered.length - visibleLimit} remaining)
+            Load more notes ({filtered.length - visibleLimit} remaining)
           </button>
         </div>
       ) : null}

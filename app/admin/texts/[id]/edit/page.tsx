@@ -1,17 +1,15 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { updateTextAction } from "@/app/actions";
+import { AdminTextEditForm } from "@/components/AdminTextEditForm";
 import { CopyTextButton } from "@/components/CopyTextButton";
 import { DataNotice } from "@/components/DataNotice";
-import { EditIcon, EyeIcon, TextIcon, UserIcon } from "@/components/Icons";
+import { EditIcon, EyeIcon, UserIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
-import { SubmitButton } from "@/components/SubmitButton";
 import { getCachedTextAnalytics } from "@/lib/analytics";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
 import { getTextEntry, isValidUuid } from "@/lib/db";
 import { formatDate } from "@/lib/format";
-import { countWordsAndLines } from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
 
@@ -54,15 +52,13 @@ export default async function EditText({
     notFound();
   }
 
-  const stats = countWordsAndLines(entry.content);
-
   return (
     <main className="shell">
       <header className="topbar">
         <div className="brand">
           <div className="mark">D</div>
           <div>
-            <h1>Edit Text</h1>
+            <h1>Edit Note</h1>
             <p>Saved {formatDate(entry.createdAt)}</p>
           </div>
         </div>
@@ -86,7 +82,7 @@ export default async function EditText({
       <section className="panel edit-panel">
         {updated === "1" ? (
           <div className="toast" role="status">
-            Text updated successfully.
+            Note updated successfully.
           </div>
         ) : null}
         {error === "1" ? (
@@ -101,11 +97,14 @@ export default async function EditText({
           </div>
           <div>
             <p className="kicker">Editor</p>
-            <h3>Refine saved text</h3>
+            <h3>Refine saved note</h3>
           </div>
         </div>
 
         <div className="meta-row" style={{ marginBottom: 14 }}>
+          <span className={`status-badge status-${entry.status}`}>
+            {entry.status === "draft" ? "Draft" : "Published"}
+          </span>
           <span>Saved {formatDate(entry.createdAt)}</span>
           {entry.updatedAt !== entry.createdAt ? (
             <span>Updated {formatDate(entry.updatedAt)}</span>
@@ -113,46 +112,13 @@ export default async function EditText({
           <span>
             <EyeIcon /> {analytics.totalViews} views
           </span>
+          <span>{entry.copyCount} copies</span>
           <span>
             <UserIcon /> {analytics.uniqueViews} unique visitors
           </span>
-          <span>{stats.words.toLocaleString()} words</span>
-          <span>{stats.lines.toLocaleString()} lines</span>
-          <span>{stats.characters.toLocaleString()} chars</span>
-          <span>~{stats.readingMinutes} min read</span>
         </div>
 
-        <form action={updateTextAction} className="form">
-          <input name="id" type="hidden" value={entry.id} />
-          <label className="field">
-            <span>Headline</span>
-            <input
-              className="input"
-              defaultValue={entry.title}
-              name="title"
-              required
-              type="text"
-            />
-          </label>
-          <label className="field">
-            <span>Text</span>
-            <textarea
-              className="textarea"
-              defaultValue={entry.content}
-              name="content"
-              required
-            />
-          </label>
-          <div className="form-actions">
-            <SubmitButton pendingLabel="Saving...">
-              <TextIcon />
-              Save Changes
-            </SubmitButton>
-            <Link className="btn" href="/admin">
-              Back to Admin
-            </Link>
-          </div>
-        </form>
+        <AdminTextEditForm entry={entry} />
       </section>
     </main>
   );

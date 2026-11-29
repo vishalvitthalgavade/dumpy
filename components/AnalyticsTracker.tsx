@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 
 const CLIENT_DEDUPE_MS = 10 * 1000;
-const HEARTBEAT_INTERVAL_MS = 60 * 1000;
+const HEARTBEAT_INTERVAL_MS = 5 * 1000;
 
 export function AnalyticsTracker({ path }: { path: string }) {
   const trackedRef = useRef<string | null>(null);
@@ -13,6 +13,7 @@ export function AnalyticsTracker({ path }: { path: string }) {
     function sendVisit(heartbeat: boolean) {
       fetch("/api/analytics/visit", {
         method: "POST",
+        credentials: "same-origin",
         body: JSON.stringify({ path, heartbeat }),
         headers: {
           "Content-Type": "application/json"

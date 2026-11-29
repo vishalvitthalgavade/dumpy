@@ -41,7 +41,11 @@ export default async function Login({
           Private dashboard
         </div>
 
-        {params.error ? (
+        {params.error === "rate" ? (
+          <p className="toast error" role="alert">
+            Too many sign-in attempts. Please wait a couple of minutes and try again.
+          </p>
+        ) : params.error ? (
           <p className="toast error" role="alert">
             wrong password ahe MC
           </p>

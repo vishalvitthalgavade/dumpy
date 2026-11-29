@@ -2,13 +2,22 @@ import { del } from "@vercel/blob";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { after, NextResponse } from "next/server";
 import {
+  isBotRequest,
   prepareVisitorContext,
   recordPreparedVisit,
   VISITOR_SESSION_COOKIE,
   VISITOR_SESSION_MAX_AGE
 } from "@/lib/analytics";
 import { requireAdmin } from "@/lib/auth";
-import { deleteFileReturning, getFile, isValidUuid } from "@/lib/db";
+import {
+  deleteFileReturning,
+  getFile,
+  getSiteSettings,
+  incrementFileDownloadCount,
+  isValidUuid,
+  logAdminActivity
+} from "@/lib/db";
+import { getClientIpHash } from "@/lib/rate-limit";
 import { isTextFile } from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
@@ -93,15 +102,25 @@ export async function GET(
   const disposition = !download && canInline ? "inline" : "attachment";
 
   let visitContext: Awaited<ReturnType<typeof prepareVisitorContext>> | null = null;
-  if (!request.headers.has("range") && !rawText) {
+  if (
+    !request.headers.has("range") &&
+    !rawText &&
+    !isBotRequest(request.headers.get("user-agent"))
+  ) {
     try {
       visitContext = await prepareVisitorContext(
         `/api/files/${id}${download ? "?download=1" : ""}`
       );
       after(async () => {
         try {
+          if (download) {
+            await incrementFileDownloadCount(id);
+            revalidateTag("files", { expire: 0 });
+          }
           if (visitContext) {
-            await recordPreparedVisit(visitContext);
+            await recordPreparedVisit(visitContext, {
+              eventType: download ? "download" : "view"
+            });
             revalidateTag("analytics", { expire: 0 });
           }
         } catch (error) {
@@ -255,7 +274,7 @@ export async function GET(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -273,7 +292,10 @@ export async function DELETE(
   }
 
   try {
-    const deleted = await deleteFileReturning(id);
+    const [deleted, settings] = await Promise.all([
+      deleteFileReturning(id),
+      getSiteSettings().catch(() => null)
+    ]);
     if (!deleted) {
       return NextResponse.json({ error: "File not found" }, { status: 404 });
     }
@@ -288,6 +310,15 @@ export async function DELETE(
         }
       });
     }
+
+    await logAdminActivity({
+      action: "file_delete",
+      targetType: "file",
+      targetId: id,
+      summary: `Deleted file "${deleted.title}"`,
+      actor: settings?.adminDisplayName ?? "Admin",
+      ipHash: getClientIpHash(request.headers)
+    });
 
     revalidateTag("files", { expire: 0 });
     revalidatePath("/");

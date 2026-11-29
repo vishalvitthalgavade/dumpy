@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, useTransition } from "react";
 import { createTextStateAction, type ActionFeedbackState } from "@/app/actions";
 import { UploadIcon } from "@/components/Icons";
-import type { TextEntry } from "@/lib/db";
+import { useToast } from "@/components/ToastProvider";
+import type { NoteStatus, TextEntry } from "@/lib/db";
 import { countWordsAndLines } from "@/lib/text-files";
 
 function titleFromFileName(fileName: string) {
@@ -18,6 +19,7 @@ export function AdminTextComposer({
   onCreated?: (entry: TextEntry) => void;
 }) {
   const router = useRouter();
+  const { toast } = useToast();
   const [state, setState] = useState<ActionFeedbackState>({ ok: false });
   const [isPending, startTransition] = useTransition();
   const [title, setTitle] = useState("");
@@ -53,49 +55,55 @@ export function AdminTextComposer({
     }
   }
 
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function submitWithStatus(status: NoteStatus) {
     if (isPending) return;
-
-    const formData = new FormData(event.currentTarget);
     setImportError("");
 
+    const formData = new FormData();
+    formData.set("title", title);
+    formData.set("status", status);
+    formData.set("content", content);
+
     startTransition(async () => {
-      const next = await createTextStateAction(state, formData);
-      setState(next);
-      if (next.ok) {
-        if (next.entry && onCreated) {
-          onCreated(next.entry);
-        }
+      const result = await createTextStateAction(state, formData);
+      setState(result);
+      if (result.ok) {
         setTitle("");
         setContent("");
-        if (fileInputRef.current) {
-          fileInputRef.current.value = "";
+        toast(result.message || "zala re uploading", "success");
+        if (result.entry && onCreated) {
+          onCreated(result.entry);
         }
         router.refresh();
+      } else if (result.error) {
+        toast(result.error, "error");
       }
     });
   }
 
   return (
-    <form className="form" onSubmit={handleSubmit}>
-      <div className="composer-tools">
-        <span className="composer-stats">
-          {stats.words} words &middot; {stats.characters} chars
-        </span>
-        <label className="btn compact ghost import-text-btn">
-          <UploadIcon />
-          <span>Load .txt / .md</span>
-          <input
-            accept=".txt,.md,.markdown,.json,.csv,.log,.js,.ts,.tsx,.jsx,.py,.html,.css,.xml,.yaml,.yml,.sql,.sh,.ini,.cfg,.env,text/*"
-            className="sr-only"
-            disabled={isPending}
-            onChange={handleImportFile}
-            ref={fileInputRef}
-            type="file"
-          />
-        </label>
-      </div>
+    <form
+      className="form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submitWithStatus("published");
+      }}
+    >
+      {state.error ? (
+        <p className="toast error" role="alert">
+          {state.error}
+        </p>
+      ) : null}
+      {state.ok && state.message ? (
+        <p className="toast" role="status">
+          {state.message}
+        </p>
+      ) : null}
+      {importError ? (
+        <p className="toast error" role="alert">
+          {importError}
+        </p>
+      ) : null}
 
       <label className="field">
         <span>Headline</span>
@@ -104,47 +112,63 @@ export function AdminTextComposer({
           disabled={isPending}
           name="title"
           onChange={(event) => setTitle(event.target.value)}
-          placeholder="Give this note a clear title"
+          placeholder="DSA Unit 3 Important Questions"
           required
+          type="text"
           value={title}
         />
       </label>
 
-      <label className="field">
-        <span>Text</span>
+      <div className="field">
+        <div className="editor-header-bar">
+          <span>Text</span>
+          <div className="editor-header-controls">
+            <label className="btn compact" style={{ cursor: "pointer" }}>
+              <UploadIcon />
+              Load .txt file
+              <input
+                accept=".txt,.json,.csv,.log,.js,.ts,.py,.sql,text/*"
+                className="file-input-hidden"
+                disabled={isPending}
+                onChange={handleImportFile}
+                ref={fileInputRef}
+                type="file"
+              />
+            </label>
+          </div>
+        </div>
+
         <textarea
-          className="textarea"
+          className="textarea editor-textarea"
           disabled={isPending}
           name="content"
           onChange={(event) => setContent(event.target.value)}
-          placeholder="Paste notes, snippets, commands, or text here…"
+          placeholder="Write or paste note text here..."
           required
           value={content}
         />
-      </label>
 
-      {importError ? (
-        <p className="toast error" role="alert">
-          {importError}
-        </p>
-      ) : null}
+        <div className="editor-stats-row">
+          <span>{stats.words.toLocaleString()} words</span>
+          <span>{stats.characters.toLocaleString()} chars</span>
+          <span>{stats.lines.toLocaleString()} lines</span>
+          <span>~{stats.readingMinutes} min read</span>
+        </div>
+      </div>
 
-      {state.error ? (
-        <p className="toast error" role="alert">
-          {state.error}
-        </p>
-      ) : null}
-
-      {state.ok && state.message ? (
-        <p className="toast" role="status">
-          {state.message}
-        </p>
-      ) : null}
-
-      <button className="btn primary" disabled={isPending} type="submit">
-        {isPending ? <span className="button-skeleton" /> : null}
-        {isPending ? "Saving…" : "Save note"}
-      </button>
+      <div className="form-actions">
+        <button className="btn primary" disabled={isPending} type="submit">
+          {isPending ? "Saving..." : "Publish Note"}
+        </button>
+        <button
+          className="btn"
+          disabled={isPending || !title.trim() || !content.trim()}
+          onClick={() => submitWithStatus("draft")}
+          type="button"
+        >
+          Save as Draft
+        </button>
+      </div>
     </form>
   );
 }

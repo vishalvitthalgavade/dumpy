@@ -2,391 +2,1059 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AdminFileList } from "@/components/AdminFileList";
 import { AdminTextComposer } from "@/components/AdminTextComposer";
 import { AdminTextList } from "@/components/AdminTextList";
+import { AnalyticsCharts } from "@/components/AnalyticsCharts";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { FileUploader } from "@/components/FileUploader";
-import type { AnalyticsSummary, ContentAnalytics } from "@/lib/analytics";
-import type { StoredFile, TextEntry } from "@/lib/db";
-import { formatBytes } from "@/lib/format";
+import {
+  ActivityIcon,
+  CloseIcon,
+  DownloadIcon,
+  EditIcon,
+  EyeIcon,
+  FileIcon,
+  FolderIcon,
+  MenuIcon,
+  RefreshIcon,
+  SettingsIcon,
+  SparkIcon,
+  TextIcon,
+  TrashIcon,
+  UserIcon,
+  UsersIcon
+} from "@/components/Icons";
+import { useToast } from "@/components/ToastProvider";
+import type {
+  AnalyticsSummary,
+  ContentAnalytics,
+  RecentVisitorItem,
+  TimeSeriesPoint,
+  TopContentAnalytics
+} from "@/lib/analytics";
+import type {
+  ActivityLogItem,
+  SiteSettings,
+  StoredFile,
+  TextEntry
+} from "@/lib/db";
+import { formatBytes, formatDate } from "@/lib/format";
+
+const LIVE_POLL_MS = 5 * 1000;
+
+type AdminSection =
+  | "visitors"
+  | "notes"
+  | "files"
+  | "logs"
+  | "storage"
+  | "settings";
 
 type LiveAnalyticsPayload = {
   summary: AnalyticsSummary;
   fileAnalytics: Record<string, ContentAnalytics>;
   textAnalytics: Record<string, ContentAnalytics>;
+  recentVisitors?: RecentVisitorItem[];
 };
+
+const NAV_ITEMS: {
+  id: AdminSection;
+  label: string;
+  renderIcon: () => React.ReactNode;
+}[] = [
+  { id: "notes", label: "Notes & Drafts", renderIcon: () => <TextIcon /> },
+  { id: "files", label: "Files", renderIcon: () => <FileIcon /> },
+  { id: "visitors", label: "Visitors", renderIcon: () => <UsersIcon /> },
+  { id: "logs", label: "Activity Logs", renderIcon: () => <ActivityIcon /> },
+  { id: "storage", label: "Storage", renderIcon: () => <SparkIcon /> },
+  { id: "settings", label: "Settings", renderIcon: () => <SettingsIcon /> }
+];
 
 export function AdminWorkspace({
   initialFiles,
   initialTexts,
-  summary,
-  fileAnalytics,
-  textAnalytics,
+  initialLogs,
+  initialRecentVisitors,
+  initialSettings,
+  initialTimeSeries,
+  topFiles,
+  topNotes,
+  summary: initialSummary,
+  fileAnalytics: initialFileAnalytics,
+  textAnalytics: initialTextAnalytics,
   storageReady
 }: {
   initialFiles: StoredFile[];
   initialTexts: TextEntry[];
+  initialLogs: ActivityLogItem[];
+  initialRecentVisitors: RecentVisitorItem[];
+  initialSettings: SiteSettings;
+  initialTimeSeries: {
+    points: TimeSeriesPoint[];
+    totals: {
+      visitors: number;
+      views: number;
+      downloads: number;
+      copies: number;
+    };
+  };
+  topFiles: TopContentAnalytics[];
+  topNotes: TopContentAnalytics[];
   summary: AnalyticsSummary;
   fileAnalytics: Record<string, ContentAnalytics>;
   textAnalytics: Record<string, ContentAnalytics>;
   storageReady: boolean;
 }) {
   const router = useRouter();
-  const [addedFiles, setAddedFiles] = useState<StoredFile[]>([]);
-  const [deletedFileIds, setDeletedFileIds] = useState<Set<string>>(
-    () => new Set()
-  );
-  const [deletingFileIds, setDeletingFileIds] = useState<Set<string>>(
-    () => new Set()
-  );
-  const [fileDeleteError, setFileDeleteError] = useState("");
+  const { toast } = useToast();
 
-  const [addedTexts, setAddedTexts] = useState<TextEntry[]>([]);
-  const [deletedTextIds, setDeletedTextIds] = useState<Set<string>>(
-    () => new Set()
-  );
-  const [deletingTextIds, setDeletingTextIds] = useState<Set<string>>(
-    () => new Set()
-  );
-  const [textDeleteError, setTextDeleteError] = useState("");
+  const [section, setSection] = useState<AdminSection>("notes");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const [liveAnalytics, setLiveAnalytics] = useState<LiveAnalyticsPayload | null>(
-    null
+  const [files, setFiles] = useState<StoredFile[]>(initialFiles);
+  const [texts, setTexts] = useState<TextEntry[]>(initialTexts);
+  const [logs, setLogs] = useState<ActivityLogItem[]>(initialLogs);
+  const [recentVisitors, setRecentVisitors] = useState<RecentVisitorItem[]>(
+    initialRecentVisitors
   );
-  const [refreshingStats, setRefreshingStats] = useState(false);
+  const [settings, setSettings] = useState<SiteSettings>(initialSettings);
 
-  const refreshLiveAnalytics = useCallback(async () => {
-    setRefreshingStats(true);
-    try {
-      const response = await fetch("/api/analytics/overview?live=1", {
-        cache: "no-store"
-      });
-      if (!response.ok) return;
-      const data = (await response.json()) as LiveAnalyticsPayload;
-      if (data?.summary) {
-        setLiveAnalytics(data);
-      }
-    } catch {
-      // Ignore transient poll errors
-    } finally {
-      setRefreshingStats(false);
-    }
-  }, []);
+  const [summary, setSummary] = useState<AnalyticsSummary>(initialSummary);
+  const [fileAnalytics, setFileAnalytics] =
+    useState<Record<string, ContentAnalytics>>(initialFileAnalytics);
+  const [textAnalytics, setTextAnalytics] =
+    useState<Record<string, ContentAnalytics>>(initialTextAnalytics);
+
+  // Logs state
+  const [logActionFilter, setLogActionFilter] = useState("all");
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logBusyId, setLogBusyId] = useState<string | null>(null);
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+
+  // Settings form state
+  const [siteTitle, setSiteTitle] = useState(initialSettings.siteTitle);
+  const [siteTagline, setSiteTagline] = useState(initialSettings.siteTagline);
+  const [heroEyebrow, setHeroEyebrow] = useState(initialSettings.heroEyebrow);
+  const [heroHeading, setHeroHeading] = useState(initialSettings.heroHeading);
+  const [heroDescription, setHeroDescription] = useState(
+    initialSettings.heroDescription
+  );
+  const [adminDisplayName, setAdminDisplayName] = useState(
+    initialSettings.adminDisplayName
+  );
+  const [adminEmail, setAdminEmail] = useState(initialSettings.adminEmail);
+  const [maxUploadMb, setMaxUploadMb] = useState(
+    String(initialSettings.maxUploadMb)
+  );
+  const [allowedExtText, setAllowedExtText] = useState(
+    initialSettings.allowedExtensions.join(", ")
+  );
+  const [defaultTheme, setDefaultTheme] = useState<"dark" | "light">(
+    initialSettings.defaultTheme
+  );
+  const [settingsSaving, setSettingsSaving] = useState(false);
 
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void refreshLiveAnalytics();
-      }
-    }, 15000);
+    let active = true;
 
-    function onVisibilityChange() {
-      if (document.visibilityState === "visible") {
-        void refreshLiveAnalytics();
+    async function refreshLive() {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await fetch("/api/analytics/overview?live=1", {
+          cache: "no-store"
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as LiveAnalyticsPayload;
+        if (!active) return;
+        setSummary(data.summary);
+        setFileAnalytics(data.fileAnalytics);
+        setTextAnalytics(data.textAnalytics);
+        if (data.recentVisitors) {
+          setRecentVisitors(data.recentVisitors);
+        }
+      } catch {
+        // Ignore transient polling failures
       }
     }
 
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    const interval = window.setInterval(refreshLive, LIVE_POLL_MS);
+    window.addEventListener("focus", refreshLive);
     return () => {
+      active = false;
       window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", refreshLive);
     };
-  }, [refreshLiveAnalytics]);
+  }, []);
 
-  const activeSummary = liveAnalytics?.summary ?? summary;
-  const activeFileAnalytics = liveAnalytics?.fileAnalytics ?? fileAnalytics;
-  const activeTextAnalytics = liveAnalytics?.textAnalytics ?? textAnalytics;
-
-  const files = useMemo(() => {
-    const initialIds = new Set(initialFiles.map((file) => file.id));
-    const pendingNew = addedFiles.filter((file) => !initialIds.has(file.id));
-    return [...pendingNew, ...initialFiles].filter(
-      (file) => !deletedFileIds.has(file.id)
-    );
-  }, [addedFiles, initialFiles, deletedFileIds]);
-
-  const texts = useMemo(() => {
-    const initialIds = new Set(initialTexts.map((entry) => entry.id));
-    const pendingNew = addedTexts.filter((entry) => !initialIds.has(entry.id));
-    return [...pendingNew, ...initialTexts].filter(
-      (entry) => !deletedTextIds.has(entry.id)
-    );
-  }, [addedTexts, initialTexts, deletedTextIds]);
-
-  const liveStorageBytes = useMemo(
-    () => files.reduce((sum, file) => sum + file.sizeBytes, 0),
+  const totalStorageBytes = useMemo(
+    () => files.reduce((sum, f) => sum + Number(f.sizeBytes || 0), 0),
     [files]
   );
 
-  const topFiles = useMemo(() => {
-    return [...files]
-      .sort(
-        (a, b) =>
-          (activeFileAnalytics[b.id]?.totalViews ?? 0) -
-          (activeFileAnalytics[a.id]?.totalViews ?? 0)
-      )
-      .slice(0, 5);
-  }, [files, activeFileAnalytics]);
+  const publishedCount = useMemo(
+    () => texts.filter((t) => t.status === "published").length,
+    [texts]
+  );
+  const draftCount = texts.length - publishedCount;
 
-  const topTexts = useMemo(() => {
-    return [...texts]
-      .sort(
-        (a, b) =>
-          (activeTextAnalytics[b.id]?.totalViews ?? 0) -
-          (activeTextAnalytics[a.id]?.totalViews ?? 0)
-      )
-      .slice(0, 5);
-  }, [texts, activeTextAnalytics]);
+  const largestFiles = useMemo(
+    () => [...files].sort((a, b) => b.sizeBytes - a.sizeBytes).slice(0, 10),
+    [files]
+  );
 
-  async function handleDeleteFile(id: string) {
-    setFileDeleteError("");
-    setDeletedFileIds((prev) => new Set(prev).add(id));
-    setDeletingFileIds((prev) => new Set(prev).add(id));
+  const logActionTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const log of logs) set.add(log.action);
+    return Array.from(set).sort();
+  }, [logs]);
 
+  const filteredLogs = useMemo(() => {
+    if (logActionFilter === "all") return logs;
+    return logs.filter((l) => l.action === logActionFilter);
+  }, [logActionFilter, logs]);
+
+  async function refreshLogs() {
+    setLogsLoading(true);
     try {
-      const response = await fetch(`/api/files/${id}`, {
-        method: "DELETE"
-      });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        throw new Error(body.error || "Could not delete file.");
-      }
-      router.refresh();
-    } catch (error) {
-      setDeletedFileIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      setFileDeleteError(
-        error instanceof Error ? error.message : "Could not delete file."
+      const res = await fetch("/api/admin/logs", { cache: "no-store" });
+      if (!res.ok) throw new Error("Failed to reload logs.");
+      const data = (await res.json()) as { logs: ActivityLogItem[] };
+      setLogs(data.logs);
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not load logs.",
+        "error"
       );
     } finally {
-      setDeletingFileIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      setLogsLoading(false);
     }
   }
 
-  async function handleDeleteText(id: string) {
-    setTextDeleteError("");
-    setDeletedTextIds((prev) => new Set(prev).add(id));
-    setDeletingTextIds((prev) => new Set(prev).add(id));
-
+  async function handleDeleteLog(id: string) {
+    setLogBusyId(id);
     try {
-      const response = await fetch(`/api/texts/${id}`, {
-        method: "DELETE"
+      const res = await fetch("/api/admin/logs", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id })
       });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as {
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
           error?: string;
-        };
-        throw new Error(body.error || "Could not delete note.");
+        } | null;
+        throw new Error(data?.error || "Could not delete activity log.");
       }
-      router.refresh();
-    } catch (error) {
-      setDeletedTextIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      setTextDeleteError(
-        error instanceof Error ? error.message : "Could not delete note."
+      setLogs((prev) => prev.filter((item) => item.id !== id));
+      toast("Activity log deleted from database.", "success");
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not delete activity log.",
+        "error"
       );
     } finally {
-      setDeletingTextIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      setLogBusyId(null);
     }
+  }
+
+  async function handleClearAllLogs() {
+    setLogsLoading(true);
+    try {
+      const res = await fetch("/api/admin/logs", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true })
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(data?.error || "Could not clear activity logs.");
+      }
+      setLogs([]);
+      setConfirmClearLogs(false);
+      toast("All activity logs cleared from database.", "success");
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not clear activity logs.",
+        "error"
+      );
+    } finally {
+      setLogsLoading(false);
+    }
+  }
+
+  async function refreshVisitorsNow() {
+    try {
+      const res = await fetch("/api/analytics/overview?live=1", {
+        cache: "no-store"
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as LiveAnalyticsPayload;
+      setSummary(data.summary);
+      setFileAnalytics(data.fileAnalytics);
+      setTextAnalytics(data.textAnalytics);
+      if (data.recentVisitors) setRecentVisitors(data.recentVisitors);
+      toast("Visitor metrics refreshed.", "info");
+    } catch {
+      toast("Could not refresh metrics.", "error");
+    }
+  }
+
+  async function handleSaveSettings(event: React.FormEvent) {
+    event.preventDefault();
+    setSettingsSaving(true);
+    try {
+      const res = await fetch("/api/admin/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          siteTitle,
+          siteTagline,
+          heroEyebrow,
+          heroHeading,
+          heroDescription,
+          adminDisplayName,
+          adminEmail,
+          maxUploadMb: Number(maxUploadMb) || 10,
+          allowedExtensions: allowedExtText,
+          defaultTheme
+        })
+      });
+      const data = (await res.json().catch(() => null)) as {
+        settings?: SiteSettings;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.settings) {
+        throw new Error(data?.error || "Could not save settings.");
+      }
+      setSettings(data.settings);
+      setMaxUploadMb(String(data.settings.maxUploadMb));
+      setAllowedExtText(data.settings.allowedExtensions.join(", "));
+      toast("Workspace settings saved.", "success");
+      refreshLogs();
+      router.refresh();
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not save settings.",
+        "error"
+      );
+    } finally {
+      setSettingsSaving(false);
+    }
+  }
+
+  function handleSelectSection(next: AdminSection) {
+    setSection(next);
+    setMobileNavOpen(false);
   }
 
   return (
-    <>
-      <section className="admin-hero">
-        <div>
-          <p className="kicker">Control room</p>
-          <h2>Manage your shelf</h2>
-          <p className="muted">
-            Upload files, publish text notes, and track live visitor activity.
-          </p>
-        </div>
-        <div className="admin-hero-badge">
-          <strong>{formatBytes(liveStorageBytes)}</strong>
-          <span>File storage used</span>
-        </div>
-      </section>
-
-      <section className="analytics-section" aria-label="Traffic overview">
-        <div className="analytics-header">
-          <span className="live-indicator">
-            <span className="live-dot" aria-hidden="true" />
-            Live analytics
+    <div
+      className={`admin-saas-layout ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
+    >
+      <div className="admin-mobile-bar">
+        <button
+          className="btn compact"
+          onClick={() => setMobileNavOpen(true)}
+          type="button"
+        >
+          <MenuIcon />
+          <span>
+            {NAV_ITEMS.find((item) => item.id === section)?.label ?? "Menu"}
           </span>
-          <button
-            className="btn compact ghost"
-            disabled={refreshingStats}
-            onClick={() => void refreshLiveAnalytics()}
-            type="button"
-          >
-            {refreshingStats ? "Refreshing…" : "Refresh stats"}
-          </button>
+        </button>
+        <div className="live-pill">
+          <span className="live-dot" />
+          <strong>{summary.activeVisitors}</strong> active now
         </div>
-        <div className="analytics-grid">
-          {(
-            [
-              ["Visitors", activeSummary.totalVisitors],
-              ["Today", activeSummary.todayVisitors],
-              ["Active now", activeSummary.activeVisitors],
-              ["Content views", activeSummary.uniqueContentViews],
-              ["Page views", activeSummary.pageViews]
-            ] as const
-          ).map(([label, value], index) => (
-            <div
-              className={`stat-card ${index === 4 ? "stat-card-span-mobile" : ""}`}
-              key={label}
-            >
-              <span>{label}</span>
-              <strong>{value}</strong>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <nav className="quick-jump-bar admin-jump-bar" aria-label="Admin sections">
-        <a className="jump-pill" href="#admin-upload">
-          Upload file
-        </a>
-        <a className="jump-pill" href="#admin-compose">
-          New note
-        </a>
-        <a className="jump-pill" href="#admin-files">
-          Files ({files.length})
-        </a>
-        <a className="jump-pill" href="#admin-texts">
-          Notes ({texts.length})
-        </a>
-        <a className="jump-pill" href="#admin-insights">
-          Top viewed
-        </a>
-      </nav>
-
-      <div className="admin-grid admin-compose">
-        <section className="panel upload-panel" id="admin-upload">
-          <div className="panel-heading">
-            <div>
-              <p className="kicker">Upload</p>
-              <h3>Add a file</h3>
-            </div>
-          </div>
-          <FileUploader
-            onUploaded={(file) => setAddedFiles((prev) => [file, ...prev])}
-            storageReady={storageReady}
-          />
-        </section>
-
-        <section className="panel" id="admin-compose">
-          <div className="panel-heading">
-            <div>
-              <p className="kicker">Compose</p>
-              <h3>Save a text note</h3>
-            </div>
-          </div>
-          <AdminTextComposer
-            onCreated={(entry) => setAddedTexts((prev) => [entry, ...prev])}
-          />
-        </section>
       </div>
 
-      <AdminFileList
-        analyticsById={activeFileAnalytics}
-        deleteError={fileDeleteError}
-        deletingIds={deletingFileIds}
-        files={files}
-        onDelete={handleDeleteFile}
-      />
+      {mobileNavOpen ? (
+        <div
+          className="admin-drawer-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      ) : null}
 
-      <AdminTextList
-        analyticsById={activeTextAnalytics}
-        deleteError={textDeleteError}
-        deletingIds={deletingTextIds}
-        entries={texts}
-        onDelete={handleDeleteText}
-      />
-
-      <section className="management-section" id="admin-insights">
-        <div className="section-title">
-          <div>
-            <p className="kicker">Insights</p>
-            <h3>Top Viewed Content</h3>
+      <aside
+        aria-label="Admin dashboard navigation"
+        className={`admin-sidebar ${mobileNavOpen ? "open" : ""}`}
+      >
+        <div className="sidebar-head">
+          <div className="sidebar-profile">
+            <span className="sidebar-avatar">
+              {settings.adminDisplayName.slice(0, 1).toUpperCase()}
+            </span>
+            {!sidebarCollapsed ? (
+              <div className="sidebar-profile-meta">
+                <strong>{settings.adminDisplayName}</strong>
+                <span>{settings.adminEmail || "Library Administrator"}</span>
+              </div>
+            ) : null}
           </div>
+          <button
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className="icon-btn hide-mobile"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            type="button"
+          >
+            <MenuIcon />
+          </button>
+          <button
+            aria-label="Close navigation menu"
+            className="icon-btn show-mobile-only"
+            onClick={() => setMobileNavOpen(false)}
+            type="button"
+          >
+            <CloseIcon />
+          </button>
         </div>
-        <div className="admin-grid">
-          <div className="panel">
-            <div className="panel-heading">
+
+        <nav className="sidebar-nav">
+          {NAV_ITEMS.map((item) => {
+            const badge =
+              item.id === "files"
+                ? files.length
+                : item.id === "notes"
+                  ? texts.length
+                  : item.id === "visitors"
+                    ? summary.activeVisitors
+                    : undefined;
+
+            return (
+              <button
+                aria-current={section === item.id ? "page" : undefined}
+                className={`sidebar-link ${section === item.id ? "active" : ""}`}
+                key={item.id}
+                onClick={() => handleSelectSection(item.id)}
+                title={item.label}
+                type="button"
+              >
+                <span className="sidebar-icon">{item.renderIcon()}</span>
+                {!sidebarCollapsed ? (
+                  <>
+                    <span className="sidebar-label">{item.label}</span>
+                    {badge !== undefined ? (
+                      <span className="sidebar-badge">{badge}</span>
+                    ) : null}
+                  </>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+
+        {!sidebarCollapsed ? (
+          <div className="sidebar-foot">
+            <div className="sidebar-storage-mini">
+              <div className="sidebar-storage-row">
+                <span>Vault storage</span>
+                <strong>{formatBytes(totalStorageBytes)}</strong>
+              </div>
+              <p className="muted small">
+                {storageReady ? "Vercel Blob active" : "PostgreSQL bytea active"}
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </aside>
+
+      <div className="admin-main">
+        {section === "files" ? (
+          <section className="admin-section-stack">
+            <div className="admin-section-header">
               <div>
-                <p className="kicker">Files</p>
-                <h3>Most viewed files</h3>
+                <p className="kicker">File Vault</p>
+                <h2>Upload &amp; Manage Files</h2>
+              </div>
+              <span className="pill-stat">
+                {files.length} files &middot; {formatBytes(totalStorageBytes)}
+              </span>
+            </div>
+
+            <section className="panel">
+              <div className="panel-heading">
+                <div className="resource-icon file-type-icon">
+                  <FileIcon />
+                </div>
+                <div>
+                  <p className="kicker">Multi-file Uploader</p>
+                  <h3>Upload to shared library</h3>
+                </div>
+              </div>
+              <FileUploader
+                allowedExtensions={settings.allowedExtensions}
+                maxUploadMb={settings.maxUploadMb}
+                onUploaded={(createdFile) => {
+                  setFiles((prev) => [
+                    createdFile,
+                    ...prev.filter((item) => item.id !== createdFile.id)
+                  ]);
+                  refreshLogs();
+                }}
+                storageReady={storageReady}
+              />
+            </section>
+
+            <section className="panel">
+              <div className="section-title">
+                <div>
+                  <p className="kicker">Inventory &amp; Bulk Operations</p>
+                  <h3>Stored files</h3>
+                </div>
+              </div>
+              <AdminFileList
+                analytics={fileAnalytics}
+                files={files}
+                onBulkDeleted={(ids) => {
+                  const idSet = new Set(ids);
+                  setFiles((prev) => prev.filter((f) => !idSet.has(f.id)));
+                  refreshLogs();
+                }}
+                onDeleted={(deletedId) => {
+                  setFiles((prev) => prev.filter((f) => f.id !== deletedId));
+                  refreshLogs();
+                }}
+              />
+            </section>
+          </section>
+        ) : null}
+
+        {section === "notes" ? (
+          <section className="admin-section-stack">
+            <div className="admin-section-header">
+              <div>
+                <p className="kicker">Notes Studio</p>
+                <h2>Notes &amp; Drafts</h2>
+              </div>
+              <span className="pill-stat">
+                {publishedCount} published &middot; {draftCount} drafts
+              </span>
+            </div>
+
+            <section className="panel">
+              <div className="panel-heading">
+                <div className="resource-icon text-icon">
+                  <TextIcon />
+                </div>
+                <div>
+                  <p className="kicker">Author</p>
+                  <h3>Compose note or draft</h3>
+                </div>
+              </div>
+              <AdminTextComposer
+                onCreated={(entry) => {
+                  setTexts((prev) => [
+                    entry,
+                    ...prev.filter((item) => item.id !== entry.id)
+                  ]);
+                  refreshLogs();
+                }}
+              />
+            </section>
+
+            <section className="panel">
+              <div className="section-title">
+                <div>
+                  <p className="kicker">Library Notes</p>
+                  <h3>Manage published notes &amp; drafts</h3>
+                </div>
+              </div>
+              <AdminTextList
+                analytics={textAnalytics}
+                onDeleted={(deletedId) => {
+                  setTexts((prev) => prev.filter((t) => t.id !== deletedId));
+                  refreshLogs();
+                }}
+                onUpdated={(updated) => {
+                  setTexts((prev) =>
+                    prev.map((t) => (t.id === updated.id ? updated : t))
+                  );
+                  refreshLogs();
+                }}
+                texts={texts}
+              />
+            </section>
+          </section>
+        ) : null}
+
+        {section === "visitors" ? (
+          <section className="admin-section-stack">
+            <div className="admin-section-header">
+              <div>
+                <p className="kicker">Audience Telemetry &amp; Metrics</p>
+                <h2>Visitors &amp; Live Library Overview</h2>
+              </div>
+              <div className="header-actions-row">
+                <span className="live-pill">
+                  <span className="live-dot" />
+                  <strong>{summary.activeVisitors}</strong> active (15s window)
+                </span>
+                <button
+                  className="btn compact"
+                  onClick={refreshVisitorsNow}
+                  type="button"
+                >
+                  <RefreshIcon />
+                  Refresh
+                </button>
               </div>
             </div>
-            {topFiles.length === 0 ? (
-              <p className="muted">No files uploaded yet.</p>
-            ) : (
-              <ul className="insights-list">
-                {topFiles.map((item) => (
-                  <li className="insights-row" key={item.id}>
-                    <Link
-                      className="insights-title"
-                      href={`/admin/files/${item.id}/edit`}
-                      prefetch={false}
-                    >
-                      {item.title}
-                    </Link>
-                    <span className="count-badge">
-                      {activeFileAnalytics[item.id]?.totalViews ?? 0} views
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
 
-          <div className="panel">
-            <div className="panel-heading">
-              <div>
-                <p className="kicker">Notes</p>
-                <h3>Most viewed notes</h3>
+            <div className="admin-kpi-grid">
+              <div className="kpi-card">
+                <div className="kpi-head">
+                  <span>Total Visitors</span>
+                  <UsersIcon />
+                </div>
+                <strong>{summary.totalVisitors.toLocaleString()}</strong>
+                <small>Unique browser sessions</small>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-head">
+                  <span>Today&apos;s Visitors</span>
+                  <UserIcon />
+                </div>
+                <strong>{summary.todayVisitors.toLocaleString()}</strong>
+                <small>Seen today (IST)</small>
+              </div>
+
+              <div className="kpi-card live-kpi">
+                <div className="kpi-head">
+                  <span>Active Now</span>
+                  <span className="live-dot" />
+                </div>
+                <strong>{summary.activeVisitors.toLocaleString()}</strong>
+                <small>Last 15s heartbeat</small>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-head">
+                  <span>Total Page Views</span>
+                  <EyeIcon />
+                </div>
+                <strong>{summary.pageViews.toLocaleString()}</strong>
+                <small>Tracked route loads</small>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-head">
+                  <span>Content Views</span>
+                  <EyeIcon />
+                </div>
+                <strong>{summary.uniqueContentViews.toLocaleString()}</strong>
+                <small>Distinct item views</small>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-head">
+                  <span>Total Downloads</span>
+                  <DownloadIcon />
+                </div>
+                <strong>{summary.totalDownloads.toLocaleString()}</strong>
+                <small>File downloads logged</small>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-head">
+                  <span>Uploaded Files</span>
+                  <FileIcon />
+                </div>
+                <strong>{files.length.toLocaleString()}</strong>
+                <small>{storageReady ? "Vercel Blob" : "PostgreSQL"}</small>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-head">
+                  <span>Published Notes</span>
+                  <TextIcon />
+                </div>
+                <strong>{publishedCount.toLocaleString()}</strong>
+                <small>{draftCount} draft(s) saved</small>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-head">
+                  <span>Storage Used</span>
+                  <FolderIcon />
+                </div>
+                <strong>{formatBytes(totalStorageBytes)}</strong>
+                <small>Max {settings.maxUploadMb} MB/upload</small>
               </div>
             </div>
-            {topTexts.length === 0 ? (
-              <p className="muted">No notes saved yet.</p>
-            ) : (
-              <ul className="insights-list">
-                {topTexts.map((item) => (
-                  <li className="insights-row" key={item.id}>
-                    <Link
-                      className="insights-title"
-                      href={`/admin/texts/${item.id}/edit`}
-                      prefetch={false}
+
+            <AnalyticsCharts
+              initialPoints={initialTimeSeries.points}
+              initialTopFiles={topFiles}
+              initialTopNotes={topNotes}
+              initialTotals={initialTimeSeries.totals}
+            />
+
+            <section className="panel">
+              <div className="section-title">
+                <div>
+                  <p className="kicker">Visitor History</p>
+                  <h3>Recent browser sessions (anonymized)</h3>
+                </div>
+              </div>
+
+              {recentVisitors.length === 0 ? (
+                <div className="empty-box">No visitor sessions recorded yet.</div>
+              ) : (
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Session</th>
+                        <th>Status</th>
+                        <th>First Seen</th>
+                        <th>Last Seen</th>
+                        <th>Return Visits</th>
+                        <th>Events</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recentVisitors.map((v) => (
+                        <tr key={v.id}>
+                          <td>
+                            <code>{v.sessionLabel}</code>
+                          </td>
+                          <td>
+                            <span
+                              className={`status-badge ${v.isActive ? "status-published" : "status-draft"}`}
+                            >
+                              {v.isActive ? "Active now" : "Idle"}
+                            </span>
+                          </td>
+                          <td>{formatDate(v.firstSeenAt)}</td>
+                          <td>{formatDate(v.lastSeenAt)}</td>
+                          <td>{v.uniqueVisitCount}</td>
+                          <td>{v.pageCount}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </section>
+        ) : null}
+
+        {section === "logs" ? (
+          <section className="admin-section-stack">
+            <div className="admin-section-header">
+              <div>
+                <p className="kicker">Audit Trail</p>
+                <h2>Admin Activity Logs</h2>
+              </div>
+              <div className="header-actions-row">
+                <select
+                  aria-label="Filter logs by action"
+                  className="input compact-select"
+                  onChange={(e) => setLogActionFilter(e.target.value)}
+                  value={logActionFilter}
+                >
+                  <option value="all">All actions</option>
+                  {logActionTypes.map((action) => (
+                    <option key={action} value={action}>
+                      {action}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="btn compact"
+                  disabled={logsLoading}
+                  onClick={refreshLogs}
+                  type="button"
+                >
+                  <RefreshIcon />
+                  {logsLoading ? "Refreshing..." : "Refresh"}
+                </button>
+                {logs.length > 0 ? (
+                  <button
+                    className="btn compact danger-btn"
+                    disabled={logsLoading}
+                    onClick={() => setConfirmClearLogs(true)}
+                    type="button"
+                  >
+                    <TrashIcon />
+                    Clear All
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            <section className="panel">
+              {filteredLogs.length === 0 ? (
+                <div className="empty-box">
+                  No activity logs matching this filter yet.
+                </div>
+              ) : (
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Action</th>
+                        <th>Summary</th>
+                        <th>Actor</th>
+                        <th>Timestamp</th>
+                        <th aria-label="Actions" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredLogs.map((log) => (
+                        <tr key={log.id}>
+                          <td>
+                            <span className="type-pill">{log.action}</span>
+                          </td>
+                          <td>{log.summary}</td>
+                          <td>{log.actor}</td>
+                          <td>{formatDate(log.createdAt)}</td>
+                          <td className="table-action-cell">
+                            <button
+                              aria-label={`Delete activity log: ${log.summary}`}
+                              className="icon-btn danger compact-icon"
+                              disabled={logBusyId === log.id || logsLoading}
+                              onClick={() => handleDeleteLog(log.id)}
+                              title="Delete log from database"
+                              type="button"
+                            >
+                              <TrashIcon />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </section>
+        ) : null}
+
+        {section === "storage" ? (
+          <section className="admin-section-stack">
+            <div className="admin-section-header">
+              <div>
+                <p className="kicker">Capacity &amp; Assets</p>
+                <h2>Storage Management</h2>
+              </div>
+              <span className="pill-stat">
+                {formatBytes(totalStorageBytes)} across {files.length} files
+              </span>
+            </div>
+
+            <section className="panel">
+              <div className="section-title">
+                <div>
+                  <p className="kicker">Heavyweight Assets</p>
+                  <h3>Largest uploaded files</h3>
+                </div>
+              </div>
+              {largestFiles.length === 0 ? (
+                <div className="empty-box">No uploaded files yet.</div>
+              ) : (
+                <div className="manage-list">
+                  {largestFiles.map((file) => (
+                    <div className="manage-card" key={file.id}>
+                      <div className="manage-info">
+                        <h3>{file.title}</h3>
+                        <div className="meta-row">
+                          <span>{file.fileName}</span>
+                          <span>{formatBytes(file.sizeBytes)}</span>
+                        </div>
+                      </div>
+                      <div className="manage-actions">
+                        <Link
+                          className="btn compact"
+                          href={`/admin/files/${file.id}/edit`}
+                        >
+                          <EditIcon />
+                          Edit
+                        </Link>
+                        <a
+                          className="btn compact"
+                          href={`/api/files/${file.id}?download=1`}
+                        >
+                          <DownloadIcon />
+                          Download
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </section>
+        ) : null}
+
+        {section === "settings" ? (
+          <section className="admin-section-stack">
+            <div className="admin-section-header">
+              <div>
+                <p className="kicker">Configuration</p>
+                <h2>Workspace &amp; Admin Settings</h2>
+              </div>
+            </div>
+
+            <section className="panel settings-panel">
+              <div className="panel-heading">
+                <div className="resource-icon">
+                  <SettingsIcon />
+                </div>
+                <div>
+                  <p className="kicker">Branding, Limits &amp; Profile</p>
+                  <h3>Site &amp; upload configuration</h3>
+                </div>
+              </div>
+
+              <form className="form" onSubmit={handleSaveSettings}>
+                <div className="form-grid-2">
+                  <label className="field">
+                    <span>Website Title</span>
+                    <input
+                      className="input"
+                      onChange={(e) => setSiteTitle(e.target.value)}
+                      required
+                      type="text"
+                      value={siteTitle}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Tagline</span>
+                    <input
+                      className="input"
+                      onChange={(e) => setSiteTagline(e.target.value)}
+                      type="text"
+                      value={siteTagline}
+                    />
+                  </label>
+                </div>
+
+                <div className="form-grid-2">
+                  <label className="field">
+                    <span>Hero Eyebrow</span>
+                    <input
+                      className="input"
+                      onChange={(e) => setHeroEyebrow(e.target.value)}
+                      type="text"
+                      value={heroEyebrow}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Default Theme</span>
+                    <select
+                      className="input"
+                      onChange={(e) =>
+                        setDefaultTheme(
+                          e.target.value === "light" ? "light" : "dark"
+                        )
+                      }
+                      value={defaultTheme}
                     >
-                      {item.title}
-                    </Link>
-                    <span className="count-badge">
-                      {activeTextAnalytics[item.id]?.totalViews ?? 0} views
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-      </section>
-    </>
+                      <option value="dark">Obsidian Dark (Default)</option>
+                      <option value="light">Clean Light</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label className="field">
+                  <span>Hero Heading</span>
+                  <input
+                    className="input"
+                    onChange={(e) => setHeroHeading(e.target.value)}
+                    type="text"
+                    value={heroHeading}
+                  />
+                </label>
+
+                <label className="field">
+                  <span>Hero Description</span>
+                  <textarea
+                    className="textarea"
+                    onChange={(e) => setHeroDescription(e.target.value)}
+                    style={{ minHeight: 88 }}
+                    value={heroDescription}
+                  />
+                </label>
+
+                <div className="form-grid-2">
+                  <label className="field">
+                    <span>Admin Display Name</span>
+                    <input
+                      className="input"
+                      onChange={(e) => setAdminDisplayName(e.target.value)}
+                      type="text"
+                      value={adminDisplayName}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Admin Contact Email</span>
+                    <input
+                      className="input"
+                      onChange={(e) => setAdminEmail(e.target.value)}
+                      placeholder="admin@example.com"
+                      type="email"
+                      value={adminEmail}
+                    />
+                  </label>
+                </div>
+
+                <div className="form-grid-2">
+                  <label className="field">
+                    <span>Max Upload Limit (MB)</span>
+                    <input
+                      className="input"
+                      max={200}
+                      min={1}
+                      onChange={(e) => setMaxUploadMb(e.target.value)}
+                      type="number"
+                      value={maxUploadMb}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Allowed Extensions (* or comma list)</span>
+                    <input
+                      className="input"
+                      onChange={(e) => setAllowedExtText(e.target.value)}
+                      placeholder="* or pdf, txt, md, png, jpg, zip"
+                      type="text"
+                      value={allowedExtText}
+                    />
+                  </label>
+                </div>
+
+                <div className="form-actions">
+                  <button
+                    className="btn primary"
+                    disabled={settingsSaving}
+                    type="submit"
+                  >
+                    {settingsSaving ? "Saving..." : "Save Settings"}
+                  </button>
+                </div>
+              </form>
+            </section>
+          </section>
+        ) : null}
+      </div>
+
+      {confirmClearLogs ? (
+        <ConfirmModal
+          busy={logsLoading}
+          confirmLabel="Clear all logs"
+          danger
+          description="Permanently delete every admin activity log entry from the database? This cannot be undone."
+          onCancel={() => setConfirmClearLogs(false)}
+          onConfirm={handleClearAllLogs}
+          open
+          title="Clear activity logs?"
+        />
+      ) : null}
+    </div>
   );
 }
