@@ -8,16 +8,6 @@ type Theme = "light" | "dark";
 const THEME_KEY = "dumpyard-theme";
 const themeListeners = new Set<() => void>();
 
-function getSystemTheme(): Theme {
-  if (
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-color-scheme: dark)").matches
-  ) {
-    return "dark";
-  }
-  return "light";
-}
-
 function getThemeSnapshot(): Theme {
   try {
     const saved = window.localStorage.getItem(THEME_KEY);
@@ -27,7 +17,7 @@ function getThemeSnapshot(): Theme {
   } catch {
     // Ignore storage errors
   }
-  return getSystemTheme();
+  return "dark";
 }
 
 function subscribeTheme(callback: () => void) {
@@ -51,7 +41,7 @@ export function ThemeToggle() {
   const theme = useSyncExternalStore(
     subscribeTheme,
     getThemeSnapshot,
-    () => "light" as Theme
+    () => "dark" as Theme
   );
 
   function toggleTheme() {
@@ -65,7 +55,7 @@ export function ThemeToggle() {
     themeListeners.forEach((listener) => listener());
   }
 
-  const isDark = mounted && theme === "dark";
+  const isDark = !mounted || theme === "dark";
 
   return (
     <button
