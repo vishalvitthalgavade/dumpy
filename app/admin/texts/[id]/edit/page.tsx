@@ -1,14 +1,16 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { updateTextAction } from "@/app/actions";
+import { CopyTextButton } from "@/components/CopyTextButton";
 import { DataNotice } from "@/components/DataNotice";
 import { EditIcon, EyeIcon, TextIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
-import { getTextEntry } from "@/lib/db";
+import { getTextEntry, isValidUuid } from "@/lib/db";
 import { formatDate } from "@/lib/format";
+import { countWordsAndLines } from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +19,7 @@ export default async function EditText({
   searchParams
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ updated?: string }>;
+  searchParams: Promise<{ updated?: string; error?: string }>;
 }) {
   const missingConfig = getMissingConfig();
   if (missingConfig.length > 0) {
@@ -29,7 +31,11 @@ export default async function EditText({
   }
 
   const { id } = await params;
-  const { updated } = await searchParams;
+  if (!isValidUuid(id)) {
+    notFound();
+  }
+
+  const { updated, error } = await searchParams;
   const entry = await getTextEntry(id).catch(() => undefined);
 
   if (entry === undefined) {
@@ -39,6 +45,8 @@ export default async function EditText({
   if (!entry) {
     notFound();
   }
+
+  const stats = countWordsAndLines(entry.content);
 
   return (
     <main className="shell">
@@ -51,20 +59,34 @@ export default async function EditText({
           </div>
         </div>
         <nav className="nav">
-          <Link className="btn" href="/admin">
+          <Link className="btn compact" href="/admin">
             Admin
           </Link>
-          <Link className="btn" href={`/texts/${entry.id}`}>
+          <Link className="btn compact" href={`/texts/${entry.id}`}>
             <EyeIcon />
             View
           </Link>
+          <CopyTextButton
+            className="btn compact"
+            content={entry.content}
+            label="Copy text"
+            showLabel
+          />
         </nav>
       </header>
 
       <section className="panel edit-panel">
         {updated === "1" ? (
-          <div className="toast">Text updated successfully.</div>
+          <div className="toast" role="status">
+            Text updated successfully.
+          </div>
         ) : null}
+        {error === "1" ? (
+          <div className="toast error" role="alert">
+            Both headline and text are required.
+          </div>
+        ) : null}
+
         <div className="panel-heading">
           <div className="resource-icon text-icon">
             <EditIcon />
@@ -74,6 +96,11 @@ export default async function EditText({
             <h3>Refine saved text</h3>
           </div>
         </div>
+
+        <p className="muted">
+          {stats.words.toLocaleString()} words &middot; {stats.characters.toLocaleString()} characters
+        </p>
+
         <form action={updateTextAction} className="form">
           <input name="id" type="hidden" value={entry.id} />
           <label className="field">
@@ -101,7 +128,7 @@ export default async function EditText({
               Save Changes
             </SubmitButton>
             <Link className="btn" href="/admin">
-              Cancel
+              Back to Admin
             </Link>
           </div>
         </form>

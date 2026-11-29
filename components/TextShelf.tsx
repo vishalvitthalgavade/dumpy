@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import {
   CheckIcon,
@@ -10,10 +11,11 @@ import {
 } from "@/components/Icons";
 import { MotionCard, MotionList, MotionPress } from "@/components/MotionPrimitives";
 import type { ContentAnalytics } from "@/lib/analytics";
+import { copyToClipboard } from "@/lib/clipboard";
 import type { TextEntry } from "@/lib/db";
 import { formatShortDate } from "@/lib/format";
 
-type SortOrder = "newest" | "oldest" | "views";
+type SortOrder = "newest" | "oldest" | "views" | "longest";
 
 export function TextShelf({
   analyticsById = {},
@@ -31,7 +33,7 @@ export function TextShelf({
     const matches = !cleanQuery
       ? entries
       : entries.filter((entry) =>
-          `${entry.title} ${entry.contentPreview}`.toLowerCase().includes(cleanQuery)
+          `${entry.title} ${entry.content}`.toLowerCase().includes(cleanQuery)
         );
 
     const sorted = [...matches];
@@ -45,6 +47,8 @@ export function TextShelf({
           (analyticsById[b.id]?.totalViews ?? 0) -
           (analyticsById[a.id]?.totalViews ?? 0)
       );
+    } else if (sortOrder === "longest") {
+      sorted.sort((a, b) => b.characterCount - a.characterCount);
     } else {
       sorted.sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -54,9 +58,11 @@ export function TextShelf({
   }, [entries, query, sortOrder, analyticsById]);
 
   async function copyText(entry: TextEntry) {
-    await navigator.clipboard.writeText(entry.content);
-    setCopiedId(entry.id);
-    window.setTimeout(() => setCopiedId(null), 1400);
+    const ok = await copyToClipboard(entry.content);
+    if (ok) {
+      setCopiedId(entry.id);
+      window.setTimeout(() => setCopiedId(null), 1600);
+    }
   }
 
   return (
@@ -89,6 +95,7 @@ export function TextShelf({
           <option value="newest">Newest first</option>
           <option value="oldest">Oldest first</option>
           <option value="views">Most viewed</option>
+          <option value="longest">Longest first</option>
         </select>
       </div>
 
@@ -107,29 +114,34 @@ export function TextShelf({
           </div>
         ) : (
           <MotionList>
-            {filtered.map((entry, index) => {
+            {filtered.map((entry) => {
               const analytics = analyticsById[entry.id] ?? {
                 totalViews: 0,
                 uniqueViews: 0,
                 lastViewed: null
               };
+              const isCopied = copiedId === entry.id;
 
               return (
-                <MotionCard
-                  className="card content-card"
-                  delay={Math.min(index * 0.05, 0.25)}
-                  key={entry.id}
-                >
+                <MotionCard className="card content-card" key={entry.id}>
                   <div className="resource-icon text-icon">
                     <TextIcon />
                   </div>
                   <div className="card-copy">
-                    <h4>{entry.title}</h4>
-                    <p>
-                      {entry.contentPreview}
-                      {entry.characterCount > entry.contentPreview.length ? "..." : ""}
-                    </p>
+                    <h4>
+                      <Link className="card-title-link" href={`/texts/${entry.id}`}>
+                        {entry.title}
+                      </Link>
+                    </h4>
+                    <Link className="card-preview-link" href={`/texts/${entry.id}`}>
+                      <p>
+                        {entry.contentPreview}
+                        {entry.characterCount > entry.contentPreview.length ? "..." : ""}
+                      </p>
+                    </Link>
                     <div className="public-meta-row">
+                      <span>{entry.characterCount.toLocaleString()} chars</span>
+                      <span aria-hidden="true">•</span>
                       <span>
                         <EyeIcon /> {analytics.totalViews} views
                       </span>
@@ -139,27 +151,24 @@ export function TextShelf({
                   </div>
                   <div className="card-actions">
                     <MotionPress>
-                      <a
-                        className="icon-btn primary"
+                      <Link
+                        className="btn compact primary"
                         href={`/texts/${entry.id}`}
-                        title="View text"
+                        title="Read full text"
                       >
                         <EyeIcon />
-                      </a>
+                        <span>Read</span>
+                      </Link>
                     </MotionPress>
                     <MotionPress>
                       <button
-                        className={
-                          copiedId === entry.id ? "icon-btn copied" : "icon-btn"
-                        }
+                        className={isCopied ? "btn compact copied" : "btn compact"}
                         onClick={() => copyText(entry)}
-                        title={copiedId === entry.id ? "Copied" : "Copy text"}
+                        title={isCopied ? "Copied" : "Copy text"}
                         type="button"
                       >
-                        {copiedId === entry.id ? <CheckIcon /> : <CopyIcon />}
-                        <span className="sr-only">
-                          {copiedId === entry.id ? "Copied" : "Copy text"}
-                        </span>
+                        {isCopied ? <CheckIcon /> : <CopyIcon />}
+                        <span>{isCopied ? "Copied" : "Copy"}</span>
                       </button>
                     </MotionPress>
                   </div>

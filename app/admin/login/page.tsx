@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { loginAction } from "@/app/actions";
 import { SparkIcon } from "@/components/Icons";
+import { PasswordField } from "@/components/PasswordField";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { isAdmin } from "@/lib/auth";
@@ -41,20 +42,15 @@ export default async function Login({
         </div>
 
         {params.error ? (
-          <p className="toast error">That password did not match.</p>
+          <p className="toast error" role="alert">
+            That password did not match.
+          </p>
         ) : null}
 
         <form action={loginAction} className="form">
           <label className="field">
             <span>Password</span>
-            <input
-              autoComplete="current-password"
-              autoFocus
-              className="input"
-              name="password"
-              required
-              type="password"
-            />
+            <PasswordField />
           </label>
           <SubmitButton pendingLabel="Checking...">
             Enter Admin

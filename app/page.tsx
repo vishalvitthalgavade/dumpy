@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
-import { PublicShelf } from "@/components/PublicShelf";
-import { TextShelf } from "@/components/TextShelf";
 import { DataNotice } from "@/components/DataNotice";
+import { PublicShelf } from "@/components/PublicShelf";
 import { SetupNotice } from "@/components/SetupNotice";
+import { TextShelf } from "@/components/TextShelf";
+import {
+  getCachedFileAnalyticsMap,
+  getCachedTextAnalyticsMap
+} from "@/lib/analytics";
 import { getMissingConfig } from "@/lib/config";
-import { getFiles, getTextEntries } from "@/lib/db";
-import { getFileAnalyticsMap, getTextAnalyticsMap } from "@/lib/analytics";
+import { getCachedFiles, getCachedTextEntries } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +23,10 @@ export default async function Home() {
   let textAnalytics;
   try {
     [files, texts, fileAnalytics, textAnalytics] = await Promise.all([
-      getFiles(), getTextEntries(), getFileAnalyticsMap(), getTextAnalyticsMap()
+      getCachedFiles(),
+      getCachedTextEntries(),
+      getCachedFileAnalyticsMap(),
+      getCachedTextAnalyticsMap()
     ]);
   } catch (error) {
     console.error("[home] failed to load shelf", error);
@@ -31,25 +37,71 @@ export default async function Home() {
     <main className="shell">
       <AnalyticsTracker path="/" />
       <header className="topbar">
-        <div className="brand"><div className="mark">D</div><div><h1>Dumpyard</h1><p>Your shared files and notes</p></div></div>
+        <div className="brand">
+          <div className="mark">D</div>
+          <div>
+            <h1>Dumpyard</h1>
+            <p>Your shared files and notes</p>
+          </div>
+        </div>
         <nav aria-label="Main navigation" className="nav public-nav">
-          <a className="nav-link" href="#files">Files</a>
-          <a className="nav-link" href="#texts">Notes</a>
-          <Link className="btn compact" href="/admin/login">Admin</Link>
+          <a className="nav-link" href="#files">
+            Files
+          </a>
+          <a className="nav-link" href="#texts">
+            Notes
+          </a>
+          <Link className="btn compact" href="/admin" prefetch={false}>
+            Admin
+          </Link>
         </nav>
       </header>
+
       <section className="hero">
         <div className="hero-content">
           <div className="eyebrow">A simple, shared library</div>
           <h2>Your resources, ready when you need them.</h2>
-          <p>Browse a thoughtfully organized collection of shared files and notes. Search, sort, preview, and download from any device.</p>
-          <div className="hero-actions"><a className="btn primary" href="#files">Browse files</a><a className="btn" href="#texts">Read notes</a></div>
+          <p>
+            Browse a thoughtfully organized collection of shared files and notes.
+            Search, sort, read, copy text in one tap, and download from any device.
+          </p>
+          <div className="hero-actions">
+            <a className="btn primary" href="#files">
+              Browse files
+            </a>
+            <a className="btn" href="#texts">
+              Read notes
+            </a>
+          </div>
         </div>
-        <div className="hero-panel"><div className="stat-card"><strong>{files.length}</strong><span>Files available</span></div><div className="stat-card"><strong>{texts.length}</strong><span>Saved notes</span></div></div>
+        <div className="hero-panel">
+          <div className="stat-card">
+            <strong>{files.length}</strong>
+            <span>Files available</span>
+          </div>
+          <div className="stat-card">
+            <strong>{texts.length}</strong>
+            <span>Saved notes</span>
+          </div>
+        </div>
       </section>
+
+      <nav className="quick-jump-bar mobile-only-jump" aria-label="Jump to section">
+        <a className="jump-pill" href="#files">
+          Files ({files.length})
+        </a>
+        <a className="jump-pill" href="#texts">
+          Notes ({texts.length})
+        </a>
+      </nav>
+
       <div className="grid">
-        <div id="files"><PublicShelf analyticsById={fileAnalytics} pdfs={files} /></div>
-        <div id="texts"><TextShelf analyticsById={textAnalytics} entries={texts} /></div>
+        <div id="files">
+          <PublicShelf analyticsById={fileAnalytics} pdfs={files} />
+        </div>
+        <div id="texts">
+          <TextShelf analyticsById={textAnalytics} entries={texts} />
+        </div>
       </div>
     </main>
   );

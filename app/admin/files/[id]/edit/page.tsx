@@ -2,13 +2,14 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { updateFileAction } from "@/app/actions";
 import { DataNotice } from "@/components/DataNotice";
-import { EditIcon, EyeIcon, FileIcon } from "@/components/Icons";
+import { DownloadIcon, EditIcon, EyeIcon, FileIcon } from "@/components/Icons";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SubmitButton } from "@/components/SubmitButton";
 import { isAdmin } from "@/lib/auth";
 import { getMissingConfig } from "@/lib/config";
-import { getFileMeta } from "@/lib/db";
+import { getFileMeta, isValidUuid } from "@/lib/db";
 import { formatBytes, formatDate } from "@/lib/format";
+import { isTextFile } from "@/lib/text-files";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +18,7 @@ export default async function EditFile({
   searchParams
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ updated?: string }>;
+  searchParams: Promise<{ updated?: string; error?: string }>;
 }) {
   const missingConfig = getMissingConfig();
   if (missingConfig.length > 0) {
@@ -29,7 +30,11 @@ export default async function EditFile({
   }
 
   const { id } = await params;
-  const { updated } = await searchParams;
+  if (!isValidUuid(id)) {
+    notFound();
+  }
+
+  const { updated, error } = await searchParams;
   const file = await getFileMeta(id).catch(() => undefined);
 
   if (file === undefined) {
@@ -39,6 +44,8 @@ export default async function EditFile({
   if (!file) {
     notFound();
   }
+
+  const textReadable = isTextFile(file.fileName, file.mimeType);
 
   return (
     <main className="shell">
@@ -51,40 +58,69 @@ export default async function EditFile({
           </div>
         </div>
         <nav className="nav">
-          <Link className="btn" href="/admin">
+          <Link className="btn compact" href="/admin">
             Admin
           </Link>
-          <Link className="btn" href={`/api/files/${file.id}`}>
+          <Link
+            className="btn compact"
+            href={textReadable ? `/files/${file.id}` : `/api/files/${file.id}`}
+          >
             <EyeIcon />
-            Open
+            {textReadable ? "Read" : "Open"}
           </Link>
+          <a className="btn compact" href={`/api/files/${file.id}?download=1`}>
+            <DownloadIcon />
+            Download
+          </a>
         </nav>
       </header>
 
       <section className="panel edit-panel">
         {updated === "1" ? (
-          <div className="toast">File updated successfully.</div>
+          <div className="toast" role="status">
+            File updated successfully.
+          </div>
         ) : null}
+        {error === "1" ? (
+          <div className="toast error" role="alert">
+            A non-empty title is required.
+          </div>
+        ) : null}
+
         <div className="panel-heading">
           <div className="resource-icon file-type-icon">
             <FileIcon />
           </div>
           <div>
             <p className="kicker">File vault</p>
-            <h3>Rename stored file</h3>
+            <h3>Update stored file details</h3>
           </div>
         </div>
+
         <p className="muted">
           {file.fileName} &middot; {formatBytes(file.sizeBytes)}
         </p>
+
         <form action={updateFileAction} className="form">
           <input name="id" type="hidden" value={file.id} />
           <label className="field">
-            <span>Title</span>
+            <span>Display Title</span>
             <input
               className="input"
               defaultValue={file.title}
               name="title"
+              required
+              type="text"
+            />
+          </label>
+          <label className="field">
+            <span>
+              Filename <em>(keep extension for type detection)</em>
+            </span>
+            <input
+              className="input"
+              defaultValue={file.fileName}
+              name="fileName"
               required
               type="text"
             />
@@ -95,7 +131,7 @@ export default async function EditFile({
               Save Changes
             </SubmitButton>
             <Link className="btn" href="/admin">
-              Cancel
+              Back to Admin
             </Link>
           </div>
         </form>

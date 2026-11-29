@@ -1,6 +1,6 @@
 import { del, head } from "@vercel/blob";
 import { NextResponse } from "next/server";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
 import { createFile } from "@/lib/db";
 
@@ -57,6 +57,7 @@ export async function POST(request: Request) {
     }
     if (!id) throw new Error("The file metadata could not be saved.");
 
+    revalidateTag("files", { expire: 0 });
     revalidatePath("/");
     revalidatePath("/admin");
     return NextResponse.json({ id });

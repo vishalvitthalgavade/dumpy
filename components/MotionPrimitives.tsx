@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  AnimatePresence,
   LazyMotion,
   domAnimation,
   m,
@@ -22,24 +21,13 @@ export function MotionRoot({ children }: { children: React.ReactNode }) {
 }
 
 export function PageMotion({ children }: { children: React.ReactNode }) {
-  const reducedMotion = useReducedMotion();
-
-  return (
-    <m.div
-      initial={reducedMotion ? false : { opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.28, ease: premiumEase }}
-    >
-      {children}
-    </m.div>
-  );
+  return <>{children}</>;
 }
 
 export function MotionCard({
   as = "article",
   children,
   className,
-  delay = 0,
   title
 }: {
   as?: "article" | "div" | "section";
@@ -48,25 +36,17 @@ export function MotionCard({
   delay?: number;
   title?: string;
 }) {
-  const reducedMotion = useReducedMotion();
-  const Component = m[as];
+  const Component = as;
 
   return (
-    <Component
-      className={className}
-      initial={reducedMotion ? false : { opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={reducedMotion ? undefined : { opacity: 0, y: 6 }}
-      transition={{ duration: 0.22, ease: premiumEase, delay: reducedMotion ? 0 : delay }}
-      title={title}
-    >
+    <Component className={className} title={title}>
       {children}
     </Component>
   );
 }
 
 export function MotionList({ children }: { children: React.ReactNode }) {
-  return <AnimatePresence mode="popLayout">{children}</AnimatePresence>;
+  return <>{children}</>;
 }
 
 export function MotionPress({
@@ -104,12 +84,7 @@ export function AnimatedCounter({
   const [displayValue, setDisplayValue] = useState(reducedMotion ? value : 0);
 
   useEffect(() => {
-    if (reducedMotion) {
-      setDisplayValue(value);
-      return;
-    }
-
-    if (!isInView) {
+    if (reducedMotion || !isInView) {
       return;
     }
 
@@ -132,5 +107,6 @@ export function AnimatedCounter({
     return () => cancelAnimationFrame(frame);
   }, [isInView, reducedMotion, value]);
 
-  return <span ref={ref}>{formatter(displayValue)}</span>;
+  const shownValue = reducedMotion ? value : displayValue;
+  return <span ref={ref}>{formatter(shownValue)}</span>;
 }

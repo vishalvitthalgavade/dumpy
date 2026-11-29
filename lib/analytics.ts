@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "crypto";
+import { unstable_cache } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { queryDatabase } from "@/lib/db";
 
-const SESSION_COOKIE = "dumpyard_visitor";
-const SESSION_MAX_AGE = 60 * 60 * 24 * 365;
+export const VISITOR_SESSION_COOKIE = "dumpyard_visitor";
+export const VISITOR_SESSION_MAX_AGE = 60 * 60 * 24 * 365;
 const UNIQUE_WINDOW_MINUTES = 30;
 
 export type AnalyticsSummary = {
@@ -25,6 +26,15 @@ export type TopContentAnalytics = ContentAnalytics & {
   title: string;
 };
 
+export type PreparedVisitContext = {
+  path: string;
+  visitorKey: string;
+  ipHash: string;
+  userAgentHash: string;
+  sessionId: string;
+  isNewSession: boolean;
+};
+
 function hashValue(value: string) {
   const salt = process.env.AUTH_SECRET ?? "dumpyard-analytics";
   return createHash("sha256").update(`${salt}:${value}`).digest("hex");
@@ -43,36 +53,30 @@ function getIpAddress(headerStore: Headers) {
   );
 }
 
-async function getOrCreateSessionId() {
-  const cookieStore = await cookies();
-  const existingSession = cookieStore.get(SESSION_COOKIE)?.value;
-
-  if (existingSession) {
-    return existingSession;
-  }
-
-  const sessionId = randomUUID();
-  cookieStore.set(SESSION_COOKIE, sessionId, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: SESSION_MAX_AGE
-  });
-
-  return sessionId;
-}
-
-export async function trackPublicVisit(path: string) {
+export async function prepareVisitorContext(path: string): Promise<PreparedVisitContext> {
   const headerStore = await headers();
-  const sessionId = await getOrCreateSessionId();
+  const cookieStore = await cookies();
+  const existingSession = cookieStore.get(VISITOR_SESSION_COOKIE)?.value;
+  const isNewSession = !existingSession;
+  const sessionId = existingSession || randomUUID();
+
   const userAgent = headerStore.get("user-agent") ?? "unknown";
   const ipAddress = getIpAddress(headerStore);
-
   const ipHash = hashValue(ipAddress);
   const userAgentHash = hashValue(userAgent);
   const visitorKey = hashValue(`${ipHash}:${userAgentHash}:${sessionId}`);
 
+  return {
+    path,
+    visitorKey,
+    ipHash,
+    userAgentHash,
+    sessionId,
+    isNewSession
+  };
+}
+
+export async function recordPreparedVisit(context: PreparedVisitContext) {
   const result = await queryDatabase<{ id: string }>(
     `INSERT INTO visitor_identities (
        visitor_key, ip_hash, user_agent_hash, session_id,
@@ -94,10 +98,10 @@ export async function trackPublicVisit(path: string) {
        END
      RETURNING id`,
     [
-      visitorKey,
-      ipHash,
-      userAgentHash,
-      sessionId,
+      context.visitorKey,
+      context.ipHash,
+      context.userAgentHash,
+      context.sessionId,
       `${UNIQUE_WINDOW_MINUTES} minutes`
     ]
   );
@@ -107,7 +111,7 @@ export async function trackPublicVisit(path: string) {
     return;
   }
 
-  const insertVisit = await queryDatabase<{ id: string }>(
+  await queryDatabase<{ id: string }>(
     `INSERT INTO visitor_page_visits (visitor_id, path)
      SELECT $1, $2
      WHERE NOT EXISTS (
@@ -118,18 +122,24 @@ export async function trackPublicVisit(path: string) {
          AND created_at > NOW() - ($3::interval)
      )
      RETURNING id`,
-    [visitorId, path, `${UNIQUE_WINDOW_MINUTES} minutes`]
+    [visitorId, context.path, `${UNIQUE_WINDOW_MINUTES} minutes`]
   );
+}
 
-  const duplicateDetected = insertVisit.rows.length === 0;
-  console.log("[analytics]", {
-    visitor_id: visitorId,
-    path,
-    created_at: new Date().toISOString(),
-    duplicate_detected: duplicateDetected
-  });
+export async function trackPublicVisit(path: string) {
+  const context = await prepareVisitorContext(path);
+  if (context.isNewSession) {
+    const cookieStore = await cookies();
+    cookieStore.set(VISITOR_SESSION_COOKIE, context.sessionId, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: VISITOR_SESSION_MAX_AGE
+    });
+  }
 
-  return;
+  await recordPreparedVisit(context);
 }
 
 export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
@@ -143,7 +153,7 @@ export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
     `SELECT
        (SELECT COUNT(DISTINCT visitor_id) FROM visitor_page_visits) AS total_visitors,
        (SELECT COUNT(DISTINCT visitor_id) FROM visitor_page_visits
-        WHERE created_at >= CURRENT_DATE) AS today_visitors,
+        WHERE created_at >= (date_trunc('day', NOW() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')) AS today_visitors,
        (SELECT COUNT(DISTINCT visitor_id) FROM visitor_page_visits
         WHERE created_at >= NOW() - INTERVAL '5 minutes') AS active_visitors,
        (SELECT COUNT(*) FROM (
@@ -190,7 +200,7 @@ function mapContentRow(row?: {
 }
 
 export function getFileAnalyticsPaths(id: string) {
-  return [`/api/files/${id}`, `/api/files/${id}?download=1`];
+  return [`/api/files/${id}`, `/api/files/${id}?download=1`, `/files/${id}`];
 }
 
 export function getPdfAnalyticsPaths(id: string) {
@@ -225,8 +235,17 @@ export async function getContentAnalytics(paths: string[]): Promise<ContentAnaly
 
 export async function getFileAnalyticsMap() {
   const result = await queryDatabase<{ content_id: string; total_views: string; unique_views: string; last_viewed: Date | null }>(
-    `SELECT split_part(regexp_replace(path, '\\?.*$', ''), '/', 4) AS content_id, COUNT(*) AS total_views, COUNT(DISTINCT visitor_id) AS unique_views, MAX(created_at) AS last_viewed
-     FROM visitor_page_visits WHERE path LIKE '/api/files/%' GROUP BY content_id`
+    `SELECT
+       CASE
+         WHEN path LIKE '/api/files/%' THEN split_part(regexp_replace(path, '\\?.*$', ''), '/', 4)
+         WHEN path LIKE '/files/%' THEN split_part(regexp_replace(path, '\\?.*$', ''), '/', 3)
+       END AS content_id,
+       COUNT(*) AS total_views,
+       COUNT(DISTINCT visitor_id) AS unique_views,
+       MAX(created_at) AS last_viewed
+     FROM visitor_page_visits
+     WHERE path LIKE '/api/files/%' OR path LIKE '/files/%'
+     GROUP BY content_id`
   );
   return Object.fromEntries(result.rows.filter(r => r.content_id).map(r => [r.content_id, mapContentRow(r)]));
 }
@@ -243,7 +262,10 @@ export async function getTopViewedFiles(limit = 5): Promise<TopContentAnalytics[
   const result = await queryDatabase<{ id: string; title: string; total_views: string; unique_views: string; last_viewed: Date | null }>(
     `SELECT f.id, f.title, COUNT(v.id) AS total_views, COUNT(DISTINCT v.visitor_id) AS unique_views, MAX(v.created_at) AS last_viewed
      FROM stored_files f LEFT JOIN visitor_page_visits v
-       ON split_part(regexp_replace(v.path, '\\?.*$', ''), '/', 4) = f.id::text AND v.path LIKE '/api/files/%'
+       ON (
+         (v.path LIKE '/api/files/%' AND split_part(regexp_replace(v.path, '\\?.*$', ''), '/', 4) = f.id::text)
+         OR (v.path LIKE '/files/%' AND split_part(regexp_replace(v.path, '\\?.*$', ''), '/', 3) = f.id::text)
+       )
      GROUP BY f.id, f.title ORDER BY total_views DESC, unique_views DESC, f.created_at DESC LIMIT $1`, [limit]
   );
   return result.rows.map(r => ({ id: r.id, title: r.title, ...mapContentRow(r) }));
@@ -258,3 +280,33 @@ export async function getTopViewedTexts(limit = 5): Promise<TopContentAnalytics[
   );
   return result.rows.map(r => ({ id: r.id, title: r.title, ...mapContentRow(r) }));
 }
+
+export const getCachedAnalyticsSummary = unstable_cache(
+  async () => getAnalyticsSummary(),
+  ["dumpyard-analytics-summary"],
+  { revalidate: 15, tags: ["analytics"] }
+);
+
+export const getCachedFileAnalyticsMap = unstable_cache(
+  async () => getFileAnalyticsMap(),
+  ["dumpyard-file-analytics-map"],
+  { revalidate: 15, tags: ["analytics"] }
+);
+
+export const getCachedTextAnalyticsMap = unstable_cache(
+  async () => getTextAnalyticsMap(),
+  ["dumpyard-text-analytics-map"],
+  { revalidate: 15, tags: ["analytics"] }
+);
+
+export const getCachedTopViewedFiles = unstable_cache(
+  async () => getTopViewedFiles(5),
+  ["dumpyard-top-files"],
+  { revalidate: 15, tags: ["analytics"] }
+);
+
+export const getCachedTopViewedTexts = unstable_cache(
+  async () => getTopViewedTexts(5),
+  ["dumpyard-top-texts"],
+  { revalidate: 15, tags: ["analytics"] }
+);

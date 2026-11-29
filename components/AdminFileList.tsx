@@ -2,11 +2,24 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { EditIcon, EyeIcon, FileIcon, SearchIcon } from "@/components/Icons";
+import {
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon,
+  EditIcon,
+  EyeIcon,
+  FileIcon,
+  SearchIcon,
+  TextIcon
+} from "@/components/Icons";
 import { DeleteButton } from "@/components/DeleteButton";
 import type { ContentAnalytics } from "@/lib/analytics";
+import { copyToClipboard } from "@/lib/clipboard";
 import type { StoredFile } from "@/lib/db";
 import { formatBytes, formatDate } from "@/lib/format";
+import { isTextFile } from "@/lib/text-files";
+
+type AdminFileSort = "newest" | "oldest" | "views" | "largest";
 
 function fileKind(name: string) {
   const ext = name.split(".").pop()?.toUpperCase() || "FILE";
@@ -23,19 +36,51 @@ export function AdminFileList({
   files: StoredFile[];
 }) {
   const [query, setQuery] = useState("");
+  const [sortOrder, setSortOrder] = useState<AdminFileSort>("newest");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
-    if (!cleanQuery) {
-      return files;
+    const matches = !cleanQuery
+      ? files
+      : files.filter((file) =>
+          `${file.title} ${file.fileName}`.toLowerCase().includes(cleanQuery)
+        );
+
+    const sorted = [...matches];
+    if (sortOrder === "oldest") {
+      sorted.sort(
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
+    } else if (sortOrder === "views") {
+      sorted.sort(
+        (a, b) =>
+          (analyticsById[b.id]?.totalViews ?? 0) -
+          (analyticsById[a.id]?.totalViews ?? 0)
+      );
+    } else if (sortOrder === "largest") {
+      sorted.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    } else {
+      sorted.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
     }
-    return files.filter((file) =>
-      `${file.title} ${file.fileName}`.toLowerCase().includes(cleanQuery)
-    );
-  }, [files, query]);
+    return sorted;
+  }, [files, query, sortOrder, analyticsById]);
+
+  async function handleCopyLink(file: StoredFile) {
+    const path = isTextFile(file.fileName, file.mimeType)
+      ? `/files/${file.id}`
+      : `/api/files/${file.id}`;
+    const ok = await copyToClipboard(`${window.location.origin}${path}`);
+    if (ok) {
+      setCopiedId(file.id);
+      window.setTimeout(() => setCopiedId(null), 1500);
+    }
+  }
 
   return (
-    <section className="management-section">
+    <section className="management-section" id="admin-files">
       <div className="section-title">
         <div>
           <p className="kicker">File vault</p>
@@ -45,57 +90,111 @@ export function AdminFileList({
       </div>
 
       {files.length > 0 ? (
-        <label className="search-field shelf-search">
-          <SearchIcon />
-          <span className="sr-only">Search files</span>
-          <input
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filter by title or filename"
-            type="search"
-            value={query}
-          />
-        </label>
+        <div className="shelf-toolbar">
+          <label className="search-field">
+            <SearchIcon />
+            <span className="sr-only">Search files</span>
+            <input
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Filter by title or filename"
+              type="search"
+              value={query}
+            />
+          </label>
+          <select
+            aria-label="Sort stored files"
+            className="sort-select"
+            onChange={(event) => setSortOrder(event.target.value as AdminFileSort)}
+            value={sortOrder}
+          >
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="views">Most viewed</option>
+            <option value="largest">Largest first</option>
+          </select>
+        </div>
       ) : null}
 
       <div className="pdf-list">
         {filtered.length ? (
-          filtered.map((file) => (
-            <article className="card content-card" key={file.id}>
-              <div className="resource-icon file-type-icon">
-                <strong>{fileKind(file.fileName)}</strong>
-              </div>
-              <div className="card-copy">
-                <h4>{file.title}</h4>
-                <p>{file.fileName}</p>
-                <div className="meta-row">
-                  <span>{formatBytes(file.sizeBytes)}</span>
-                  <span>Uploaded {formatDate(file.createdAt)}</span>
-                  <span>
-                    <EyeIcon /> {analyticsById[file.id]?.totalViews ?? 0} views
-                  </span>
+          filtered.map((file) => {
+            const textReadable = isTextFile(file.fileName, file.mimeType);
+            return (
+              <article className="card content-card admin-card" key={file.id}>
+                <div className="resource-icon file-type-icon">
+                  <strong>{fileKind(file.fileName)}</strong>
                 </div>
-              </div>
-              <div className="card-actions">
-                <a aria-label="Open file" className="icon-btn primary" href={`/api/files/${file.id}`} title="Open file">
-                  <EyeIcon />
-                </a>
-                <Link aria-label="Rename file" className="icon-btn" href={`/admin/files/${file.id}/edit`} title="Rename file">
-                  <EditIcon />
-                </Link>
-                <a className="btn compact" href={`/api/files/${file.id}?download=1`}>
-                  Download
-                </a>
-                <form action={deleteAction}>
-                  <input name="id" type="hidden" value={file.id} />
-                  <DeleteButton label="file" />
-                </form>
-              </div>
-            </article>
-          ))
+                <div className="card-copy">
+                  <h4>{file.title}</h4>
+                  <p>{file.fileName}</p>
+                  <div className="meta-row">
+                    <span>{formatBytes(file.sizeBytes)}</span>
+                    <span>Uploaded {formatDate(file.createdAt)}</span>
+                    <span>
+                      <EyeIcon /> {analyticsById[file.id]?.totalViews ?? 0} views
+                    </span>
+                  </div>
+                </div>
+                <div className="card-actions admin-card-actions">
+                  {textReadable ? (
+                    <Link
+                      aria-label="Read text file"
+                      className="icon-btn primary"
+                      href={`/files/${file.id}`}
+                      title="Read text file"
+                    >
+                      <TextIcon />
+                    </Link>
+                  ) : (
+                    <a
+                      aria-label="Open file"
+                      className="icon-btn primary"
+                      href={`/api/files/${file.id}`}
+                      title="Open file"
+                    >
+                      <EyeIcon />
+                    </a>
+                  )}
+                  <button
+                    aria-label={copiedId === file.id ? "Link copied" : "Copy link"}
+                    className={copiedId === file.id ? "icon-btn copied" : "icon-btn"}
+                    onClick={() => handleCopyLink(file)}
+                    title={copiedId === file.id ? "Copied!" : "Copy link"}
+                    type="button"
+                  >
+                    {copiedId === file.id ? <CheckIcon /> : <CopyIcon />}
+                  </button>
+                  <Link
+                    aria-label="Edit file"
+                    className="icon-btn"
+                    href={`/admin/files/${file.id}/edit`}
+                    title="Edit file"
+                  >
+                    <EditIcon />
+                  </Link>
+                  <a
+                    aria-label="Download file"
+                    className="btn compact"
+                    href={`/api/files/${file.id}?download=1`}
+                    title="Download file"
+                  >
+                    <DownloadIcon />
+                    <span className="hide-xs-label">Download</span>
+                  </a>
+                  <form action={deleteAction}>
+                    <input name="id" type="hidden" value={file.id} />
+                    <DeleteButton label="file" />
+                  </form>
+                </div>
+              </article>
+            );
+          })
         ) : (
           <div className="empty">
             <FileIcon className="empty-icon" />
-            <strong>{files.length === 0 ? "No files stored yet" : "No matches found"}</strong>
+            <strong>
+              {files.length === 0 ? "No files stored yet" : "No matches found"}
+            </strong>
             <span>
               {files.length === 0
                 ? "Your uploaded files will appear here."

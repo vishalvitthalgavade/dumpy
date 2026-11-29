@@ -1,8 +1,16 @@
+import { unstable_cache } from "next/cache";
 import { Pool } from "pg";
 
 declare global {
-  // eslint-disable-next-line no-var
   var dumpyardPool: Pool | undefined;
+  var dumpyardSchemaPromise: Promise<void> | undefined;
+}
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(id: string): boolean {
+  return UUID_REGEX.test(id);
 }
 
 function getPool() {
@@ -25,10 +33,30 @@ function getPool() {
   return global.dumpyardPool;
 }
 
-let schemaPromise: Promise<void> | null = null;
+async function runSchemaInitialization() {
+  const pool = getPool();
 
-async function ensureSchema() {
-  schemaPromise ??= getPool().query(`
+  // Fast-path check: skip heavy DDL and pdfs->stored_files copy when already provisioned.
+  const check = await pool.query<{ ready: boolean }>(`
+    SELECT (
+      to_regclass('public.stored_files') IS NOT NULL
+      AND to_regclass('public.text_entries') IS NOT NULL
+      AND to_regclass('public.visitor_page_visits') IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'stored_files'
+          AND column_name = 'blob_url'
+      )
+    ) AS ready
+  `);
+
+  if (check.rows[0]?.ready) {
+    return;
+  }
+
+  await pool.query(`
     CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
     CREATE TABLE IF NOT EXISTS pdfs (
@@ -125,13 +153,17 @@ async function ensureSchema() {
     WHERE id = 1
       AND trim(content) <> ''
       AND NOT EXISTS (SELECT 1 FROM text_entries);
-  `).then(() => undefined).catch((error) => {
+  `);
+}
+
+async function ensureSchema() {
+  global.dumpyardSchemaPromise ??= runSchemaInitialization().catch((error) => {
     // A transient database startup failure must not poison this process forever.
-    schemaPromise = null;
+    global.dumpyardSchemaPromise = undefined;
     throw error;
   });
 
-  await schemaPromise;
+  await global.dumpyardSchemaPromise;
 }
 
 export async function queryDatabase<Row extends object = Record<string, unknown>>(
@@ -167,6 +199,9 @@ export async function getFiles(): Promise<StoredFile[]> {
 }
 
 export async function getFileMeta(id: string): Promise<StoredFile | null> {
+  if (!isValidUuid(id)) {
+    return null;
+  }
   await ensureSchema();
   const result = await getPool().query<{
     id: string; title: string; file_name: string; mime_type: string; blob_url: string | null;
@@ -187,6 +222,9 @@ export async function getFileMeta(id: string): Promise<StoredFile | null> {
 }
 
 export async function getFile(id: string) {
+  if (!isValidUuid(id)) {
+    return null;
+  }
   await ensureSchema();
   const result = await getPool().query<{
     title: string; file_name: string; mime_type: string; data: Buffer | null; blob_url: string | null;
@@ -207,12 +245,25 @@ export async function createFile(input: {
 }
 
 export async function deleteFile(id: string) {
+  if (!isValidUuid(id)) {
+    return;
+  }
   await ensureSchema();
-  await getPool().query('DELETE FROM stored_files WHERE id = $1', [id]);
+  await getPool().query("DELETE FROM stored_files WHERE id = $1", [id]);
 }
 
-export async function updateFileTitle(id: string, title: string) {
+export async function updateFileTitle(id: string, title: string, fileName?: string) {
+  if (!isValidUuid(id)) {
+    return;
+  }
   await ensureSchema();
+  if (fileName) {
+    await getPool().query(
+      `UPDATE stored_files SET title = $2, file_name = $3 WHERE id = $1`,
+      [id, title, fileName]
+    );
+    return;
+  }
   await getPool().query(
     `UPDATE stored_files SET title = $2 WHERE id = $1`,
     [id, title]
@@ -273,6 +324,9 @@ export async function getPdfs(): Promise<PdfItem[]> {
 }
 
 export async function getPdfFile(id: string) {
+  if (!isValidUuid(id)) {
+    return null;
+  }
   await ensureSchema();
 
   const result = await getPool().query<{
@@ -307,6 +361,9 @@ export async function createPdf(input: {
 }
 
 export async function deletePdf(id: string) {
+  if (!isValidUuid(id)) {
+    return;
+  }
   await ensureSchema();
 
   await getPool().query("DELETE FROM pdfs WHERE id = $1", [id]);
@@ -369,6 +426,9 @@ export async function getTextEntries(): Promise<TextEntry[]> {
 }
 
 export async function getTextEntry(id: string): Promise<TextEntry | null> {
+  if (!isValidUuid(id)) {
+    return null;
+  }
   await ensureSchema();
 
   const result = await getPool().query<{
@@ -406,11 +466,13 @@ export async function createTextEntry(input: {
 }) {
   await ensureSchema();
 
-  await getPool().query(
+  const result = await getPool().query<{ id: string }>(
     `INSERT INTO text_entries (title, content)
-     VALUES ($1, $2)`,
+     VALUES ($1, $2)
+     RETURNING id`,
     [input.title, input.content]
   );
+  return result.rows[0]?.id;
 }
 
 export async function updateTextEntry(input: {
@@ -418,6 +480,9 @@ export async function updateTextEntry(input: {
   title: string;
   content: string;
 }) {
+  if (!isValidUuid(input.id)) {
+    return;
+  }
   await ensureSchema();
 
   await getPool().query(
@@ -429,7 +494,28 @@ export async function updateTextEntry(input: {
 }
 
 export async function deleteTextEntry(id: string) {
+  if (!isValidUuid(id)) {
+    return;
+  }
   await ensureSchema();
 
   await getPool().query("DELETE FROM text_entries WHERE id = $1", [id]);
 }
+
+export const getCachedFiles = unstable_cache(
+  async () => getFiles(),
+  ["dumpyard-files"],
+  { revalidate: 60, tags: ["files"] }
+);
+
+export const getCachedTextEntries = unstable_cache(
+  async () => getTextEntries(),
+  ["dumpyard-texts"],
+  { revalidate: 60, tags: ["texts"] }
+);
+
+export const getCachedTotalStorageBytes = unstable_cache(
+  async () => getTotalStorageBytes(),
+  ["dumpyard-storage-bytes"],
+  { revalidate: 60, tags: ["files"] }
+);

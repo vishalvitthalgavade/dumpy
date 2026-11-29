@@ -2,11 +2,21 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { EditIcon, EyeIcon, SearchIcon, TextIcon } from "@/components/Icons";
+import {
+  CheckIcon,
+  CopyIcon,
+  EditIcon,
+  EyeIcon,
+  SearchIcon,
+  TextIcon
+} from "@/components/Icons";
 import { DeleteButton } from "@/components/DeleteButton";
 import type { ContentAnalytics } from "@/lib/analytics";
+import { copyToClipboard } from "@/lib/clipboard";
 import type { TextEntry } from "@/lib/db";
 import { formatDate } from "@/lib/format";
+
+type AdminTextSort = "newest" | "oldest" | "views" | "longest";
 
 export function AdminTextList({
   analyticsById,
@@ -18,19 +28,48 @@ export function AdminTextList({
   entries: TextEntry[];
 }) {
   const [query, setQuery] = useState("");
+  const [sortOrder, setSortOrder] = useState<AdminTextSort>("newest");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
-    if (!cleanQuery) {
-      return entries;
+    const matches = !cleanQuery
+      ? entries
+      : entries.filter((entry) =>
+          `${entry.title} ${entry.contentPreview}`.toLowerCase().includes(cleanQuery)
+        );
+
+    const sorted = [...matches];
+    if (sortOrder === "oldest") {
+      sorted.sort(
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
+    } else if (sortOrder === "views") {
+      sorted.sort(
+        (a, b) =>
+          (analyticsById[b.id]?.totalViews ?? 0) -
+          (analyticsById[a.id]?.totalViews ?? 0)
+      );
+    } else if (sortOrder === "longest") {
+      sorted.sort((a, b) => b.characterCount - a.characterCount);
+    } else {
+      sorted.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
     }
-    return entries.filter((entry) =>
-      `${entry.title} ${entry.contentPreview}`.toLowerCase().includes(cleanQuery)
-    );
-  }, [entries, query]);
+    return sorted;
+  }, [entries, query, sortOrder, analyticsById]);
+
+  async function handleCopyText(entry: TextEntry) {
+    const ok = await copyToClipboard(entry.content);
+    if (ok) {
+      setCopiedId(entry.id);
+      window.setTimeout(() => setCopiedId(null), 1500);
+    }
+  }
 
   return (
-    <section className="management-section">
+    <section className="management-section" id="admin-texts">
       <div className="section-title">
         <div>
           <p className="kicker">Content</p>
@@ -40,22 +79,35 @@ export function AdminTextList({
       </div>
 
       {entries.length > 0 ? (
-        <label className="search-field shelf-search">
-          <SearchIcon />
-          <span className="sr-only">Search text entries</span>
-          <input
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filter by headline or content"
-            type="search"
-            value={query}
-          />
-        </label>
+        <div className="shelf-toolbar">
+          <label className="search-field">
+            <SearchIcon />
+            <span className="sr-only">Search text entries</span>
+            <input
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Filter by headline or content"
+              type="search"
+              value={query}
+            />
+          </label>
+          <select
+            aria-label="Sort text entries"
+            className="sort-select"
+            onChange={(event) => setSortOrder(event.target.value as AdminTextSort)}
+            value={sortOrder}
+          >
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="views">Most viewed</option>
+            <option value="longest">Longest first</option>
+          </select>
+        </div>
       ) : null}
 
       <div className="pdf-list">
         {filtered.length ? (
           filtered.map((entry) => (
-            <article className="card content-card" key={entry.id}>
+            <article className="card content-card admin-card" key={entry.id}>
               <div className="resource-icon text-icon">
                 <TextIcon />
               </div>
@@ -66,18 +118,37 @@ export function AdminTextList({
                   {entry.characterCount > 110 ? "..." : ""}
                 </p>
                 <div className="meta-row">
-                  <span>{entry.characterCount} characters</span>
+                  <span>{entry.characterCount.toLocaleString()} chars</span>
                   <span>Saved {formatDate(entry.createdAt)}</span>
                   <span>
                     <EyeIcon /> {analyticsById[entry.id]?.totalViews ?? 0} views
                   </span>
                 </div>
               </div>
-              <div className="card-actions">
-                <Link aria-label="View text" className="icon-btn" href={`/texts/${entry.id}`} title="View text">
+              <div className="card-actions admin-card-actions">
+                <Link
+                  aria-label="View text"
+                  className="icon-btn primary"
+                  href={`/texts/${entry.id}`}
+                  title="Read text"
+                >
                   <EyeIcon />
                 </Link>
-                <Link aria-label="Edit text" className="icon-btn" href={`/admin/texts/${entry.id}/edit`} title="Edit text">
+                <button
+                  aria-label={copiedId === entry.id ? "Text copied" : "Copy text"}
+                  className={copiedId === entry.id ? "icon-btn copied" : "icon-btn"}
+                  onClick={() => handleCopyText(entry)}
+                  title={copiedId === entry.id ? "Copied!" : "Copy text"}
+                  type="button"
+                >
+                  {copiedId === entry.id ? <CheckIcon /> : <CopyIcon />}
+                </button>
+                <Link
+                  aria-label="Edit text"
+                  className="icon-btn"
+                  href={`/admin/texts/${entry.id}/edit`}
+                  title="Edit text"
+                >
                   <EditIcon />
                 </Link>
                 <form action={deleteAction}>
@@ -90,7 +161,9 @@ export function AdminTextList({
         ) : (
           <div className="empty">
             <TextIcon className="empty-icon" />
-            <strong>{entries.length === 0 ? "No text entries yet" : "No matches found"}</strong>
+            <strong>
+              {entries.length === 0 ? "No text entries yet" : "No matches found"}
+            </strong>
             <span>
               {entries.length === 0
                 ? "Saved entries will appear here."
