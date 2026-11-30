@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
 interface BackToShelfButtonProps {
   className?: string;
@@ -13,6 +14,10 @@ export function BackToShelfButton({
   className = "btn compact"
 }: BackToShelfButtonProps) {
   const router = useRouter();
+
+  useEffect(() => {
+    router.prefetch("/");
+  }, [router]);
 
   const handleBack = () => {
     try {

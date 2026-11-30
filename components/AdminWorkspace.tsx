@@ -11,7 +11,6 @@ import { ConfirmModal } from "@/components/ConfirmModal";
 import { FileUploader } from "@/components/FileUploader";
 import {
   ActivityIcon,
-  CloseIcon,
   DownloadIcon,
   EditIcon,
   EyeIcon,
@@ -160,7 +159,6 @@ export function AdminWorkspace({
     }
   }, [toast, updatedNotice]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [files, setFiles] = useState<StoredFile[]>(initialFiles);
   const [texts, setTexts] = useState<TextEntry[]>(initialTexts);
@@ -175,6 +173,11 @@ export function AdminWorkspace({
     useState<Record<string, ContentAnalytics>>(initialFileAnalytics);
   const [textAnalytics, setTextAnalytics] =
     useState<Record<string, ContentAnalytics>>(initialTextAnalytics);
+
+  // Visitor history state
+  const [visitorBusyId, setVisitorBusyId] = useState<string | null>(null);
+  const [visitorsClearing, setVisitorsClearing] = useState(false);
+  const [confirmClearVisitors, setConfirmClearVisitors] = useState(false);
 
   // Logs state
   const [logActionFilter, setLogActionFilter] = useState("all");
@@ -341,7 +344,7 @@ export function AdminWorkspace({
     }
   }
 
-  async function refreshVisitorsNow() {
+  async function refreshVisitorsNow(silent = false) {
     try {
       const res = await fetch("/api/analytics/overview?live=1", {
         cache: "no-store"
@@ -352,9 +355,70 @@ export function AdminWorkspace({
       setFileAnalytics(data.fileAnalytics);
       setTextAnalytics(data.textAnalytics);
       if (data.recentVisitors) setRecentVisitors(data.recentVisitors);
-      toast("Visitor metrics refreshed.", "info");
+      if (!silent) {
+        toast("Visitor metrics refreshed.", "info");
+      }
     } catch {
-      toast("Could not refresh metrics.", "error");
+      if (!silent) {
+        toast("Could not refresh metrics.", "error");
+      }
+    }
+  }
+
+  async function handleDeleteVisitor(id: string) {
+    setVisitorBusyId(id);
+    try {
+      const res = await fetch("/api/admin/visitors", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id })
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(data?.error || "Could not delete visitor session.");
+      }
+      setRecentVisitors((prev) => prev.filter((item) => item.id !== id));
+      toast("Visitor session deleted from database.", "success");
+      refreshVisitorsNow(true);
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : "Could not delete visitor session.",
+        "error"
+      );
+    } finally {
+      setVisitorBusyId(null);
+    }
+  }
+
+  async function handleClearAllVisitors() {
+    setVisitorsClearing(true);
+    try {
+      const res = await fetch("/api/admin/visitors", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true })
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(data?.error || "Could not clear visitor history.");
+      }
+      setRecentVisitors([]);
+      setConfirmClearVisitors(false);
+      toast("All visitor history cleared from database.", "success");
+      refreshVisitorsNow(true);
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not clear visitor history.",
+        "error"
+      );
+    } finally {
+      setVisitorsClearing(false);
     }
   }
 
@@ -450,44 +514,15 @@ export function AdminWorkspace({
   function handleSelectSection(next: AdminSection) {
     if (!isSuper && next !== "notes" && next !== "files") return;
     setSection(next);
-    setMobileNavOpen(false);
   }
 
   return (
     <div
       className={`admin-saas-layout ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
     >
-      <div className="admin-mobile-bar">
-        <button
-          className="btn compact"
-          onClick={() => setMobileNavOpen(true)}
-          type="button"
-        >
-          <MenuIcon />
-          <span>
-            {visibleNavItems.find((item) => item.id === section)?.label ?? "Menu"}
-          </span>
-        </button>
-        {isSuper ? (
-          <div className="live-pill">
-            <span className="live-dot" />
-            <strong>{summary.activeVisitors}</strong> active now
-          </div>
-        ) : (
-          <span className="pill-stat">Regular Admin</span>
-        )}
-      </div>
-
-      {mobileNavOpen ? (
-        <div
-          className="admin-drawer-backdrop"
-          onClick={() => setMobileNavOpen(false)}
-        />
-      ) : null}
-
       <aside
         aria-label="Admin dashboard navigation"
-        className={`admin-sidebar ${mobileNavOpen ? "open" : ""}`}
+        className="admin-sidebar"
       >
         <div className="sidebar-head">
           <div className="sidebar-profile">
@@ -514,14 +549,6 @@ export function AdminWorkspace({
             type="button"
           >
             <MenuIcon />
-          </button>
-          <button
-            aria-label="Close navigation menu"
-            className="icon-btn show-mobile-only"
-            onClick={() => setMobileNavOpen(false)}
-            type="button"
-          >
-            <CloseIcon />
           </button>
         </div>
 
@@ -718,7 +745,7 @@ export function AdminWorkspace({
                 </span>
                 <button
                   className="btn compact"
-                  onClick={refreshVisitorsNow}
+                  onClick={() => refreshVisitorsNow(false)}
                   type="button"
                 >
                   <RefreshIcon />
@@ -823,6 +850,17 @@ export function AdminWorkspace({
                   <p className="kicker">Visitor History</p>
                   <h3>Recent browser sessions &amp; visitor details</h3>
                 </div>
+                {recentVisitors.length > 0 ? (
+                  <button
+                    className="btn compact danger-btn"
+                    disabled={visitorsClearing}
+                    onClick={() => setConfirmClearVisitors(true)}
+                    type="button"
+                  >
+                    <TrashIcon />
+                    {visitorsClearing ? "Clearing..." : "Clear History"}
+                  </button>
+                ) : null}
               </div>
 
               {recentVisitors.length === 0 ? (
@@ -841,6 +879,7 @@ export function AdminWorkspace({
                         <th>First &amp; Last Seen (IST)</th>
                         <th>Visits</th>
                         <th>Activity &amp; Events</th>
+                        <th aria-label="Actions" />
                       </tr>
                     </thead>
                     <tbody>
@@ -922,6 +961,20 @@ export function AdminWorkspace({
                             <small className="table-subline">
                               Last: <code>{v.lastPath}</code>
                             </small>
+                          </td>
+                          <td className="table-action-cell">
+                            <button
+                              aria-label={`Delete visitor ${v.sessionLabel}`}
+                              className="icon-btn danger compact-icon"
+                              disabled={
+                                visitorBusyId === v.id || visitorsClearing
+                              }
+                              onClick={() => handleDeleteVisitor(v.id)}
+                              title="Delete visitor session from database"
+                              type="button"
+                            >
+                              <TrashIcon />
+                            </button>
                           </td>
                         </tr>
                       ))}
@@ -1303,6 +1356,19 @@ export function AdminWorkspace({
           onConfirm={handleClearAllLogs}
           open
           title="Clear activity logs?"
+        />
+      ) : null}
+
+      {confirmClearVisitors ? (
+        <ConfirmModal
+          busy={visitorsClearing}
+          confirmLabel="Clear visitor history"
+          danger
+          description="Permanently delete all visitor session records and visit events from the database? This cannot be undone."
+          onCancel={() => setConfirmClearVisitors(false)}
+          onConfirm={handleClearAllVisitors}
+          open
+          title="Clear all visitor history?"
         />
       ) : null}
     </div>

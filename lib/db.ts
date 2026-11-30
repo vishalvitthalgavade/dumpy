@@ -124,6 +124,13 @@ async function runSchemaInitialization() {
           AND table_name = 'visitor_page_visits'
           AND column_name = 'event_type'
       )
+      AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'visitor_identities'
+          AND column_name = 'last_path'
+      )
     ) AS ready
   `);
 

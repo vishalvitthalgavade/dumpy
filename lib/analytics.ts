@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { unstable_cache } from "next/cache";
+import { revalidateTag, unstable_cache } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { queryDatabase } from "@/lib/db";
 
@@ -961,6 +961,37 @@ export async function getRecentVisitors(limit = 25): Promise<RecentVisitorItem[]
     copyCount: Number(row.copy_count ?? 0),
     eventCount: Number(row.event_count ?? 0)
   }));
+}
+
+export async function deleteVisitorSession(id: string): Promise<boolean> {
+  const result = await queryDatabase<{ id: string }>(
+    `DELETE FROM visitor_identities
+     WHERE id = $1
+     RETURNING id`,
+    [id]
+  );
+  if ((result.rowCount ?? 0) > 0) {
+    try {
+      revalidateTag("analytics", { expire: 0 });
+    } catch {
+      // Ignore cache revalidation failures outside request context
+    }
+    return true;
+  }
+  return false;
+}
+
+export async function clearVisitorHistory(): Promise<number> {
+  const result = await queryDatabase<{ id: string }>(
+    `DELETE FROM visitor_identities
+     RETURNING id`
+  );
+  try {
+    revalidateTag("analytics", { expire: 0 });
+  } catch {
+    // Ignore cache revalidation failures outside request context
+  }
+  return result.rowCount ?? 0;
 }
 
 export async function getAnalyticsTimeSeries(input: {

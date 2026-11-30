@@ -1,4 +1,3 @@
-import { revalidateTag } from "next/cache";
 import { after, NextResponse } from "next/server";
 import {
   isBotRequest,
@@ -48,22 +47,13 @@ export async function POST(request: Request) {
       const needsGeoFallback =
         !context.location && !isPrivateOrLocalIp(context.ipAddress);
 
-      if (!heartbeat || needsGeoFallback) {
+      if (needsGeoFallback) {
         const visitorKey = context.visitorKey;
         const ipAddress = context.ipAddress;
         after(async () => {
-          if (needsGeoFallback) {
-            await resolveVisitorGeoFallback(visitorKey, ipAddress).catch(
-              () => undefined
-            );
-          }
-          if (!heartbeat) {
-            try {
-              revalidateTag("analytics", { expire: 0 });
-            } catch {
-              // Ignore cache revalidation failures
-            }
-          }
+          await resolveVisitorGeoFallback(visitorKey, ipAddress).catch(
+            () => undefined
+          );
         });
       }
     }
