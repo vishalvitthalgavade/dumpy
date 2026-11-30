@@ -1,5 +1,12 @@
 import { unstable_cache } from "next/cache";
+import { headers } from "next/headers";
+import { after } from "next/server";
 import { Pool } from "pg";
+import {
+  extractRequestTelemetry,
+  isPrivateOrLocalIp,
+  lookupIpGeoCached
+} from "@/lib/request-telemetry";
 import { slugifyCategory } from "@/lib/security";
 
 declare global {
@@ -131,6 +138,13 @@ async function runSchemaInitialization() {
           AND table_name = 'visitor_identities'
           AND column_name = 'last_path'
       )
+      AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'admin_activity_logs'
+          AND column_name = 'ip_address'
+      )
     ) AS ready
   `);
 
@@ -250,8 +264,25 @@ async function runSchemaInitialization() {
       summary TEXT NOT NULL,
       actor TEXT NOT NULL DEFAULT 'admin',
       ip_hash TEXT,
+      ip_address TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      country_code TEXT NOT NULL DEFAULT '',
+      browser TEXT NOT NULL DEFAULT '',
+      os TEXT NOT NULL DEFAULT '',
+      device_type TEXT NOT NULL DEFAULT '',
+      timezone TEXT NOT NULL DEFAULT '',
+      language TEXT NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS ip_address TEXT NOT NULL DEFAULT '';
+    ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+    ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS country_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS browser TEXT NOT NULL DEFAULT '';
+    ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS os TEXT NOT NULL DEFAULT '';
+    ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS device_type TEXT NOT NULL DEFAULT '';
+    ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT '';
+    ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT '';
 
     CREATE INDEX IF NOT EXISTS admin_activity_logs_created_at_idx
       ON admin_activity_logs (created_at DESC);
@@ -441,6 +472,14 @@ export type ActivityLogItem = {
   targetId: string | null;
   summary: string;
   actor: string;
+  ipAddress: string;
+  location: string;
+  countryCode: string;
+  browser: string;
+  os: string;
+  deviceType: string;
+  timezone: string;
+  language: string;
   createdAt: string;
 };
 
@@ -1158,18 +1197,69 @@ export async function logAdminActivity(input: {
   ipHash?: string | null;
 }) {
   try {
-    await queryDatabase(
-      `INSERT INTO admin_activity_logs (action, target_type, target_id, summary, actor, ip_hash)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+    let telemetry = {
+      ipAddress: "unknown",
+      location: "",
+      countryCode: "",
+      timezone: "",
+      browser: "Unknown",
+      os: "Unknown",
+      deviceType: "Desktop",
+      language: ""
+    };
+
+    try {
+      const headerStore = await headers();
+      telemetry = extractRequestTelemetry(headerStore);
+    } catch {
+      // Ignore outside request context
+    }
+
+    const result = await queryDatabase<{ id: string }>(
+      `INSERT INTO admin_activity_logs (
+         action, target_type, target_id, summary, actor, ip_hash,
+         ip_address, location, country_code, browser, os, device_type, timezone, language
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       RETURNING id`,
       [
         input.action,
         input.targetType ?? "system",
         input.targetId ?? null,
         input.summary.slice(0, 260),
         input.actor ?? "admin",
-        input.ipHash ?? null
+        input.ipHash ?? null,
+        telemetry.ipAddress,
+        telemetry.location,
+        telemetry.countryCode,
+        telemetry.browser,
+        telemetry.os,
+        telemetry.deviceType,
+        telemetry.timezone,
+        telemetry.language
       ]
     );
+
+    const logId = result.rows[0]?.id;
+    if (logId && !telemetry.location && !isPrivateOrLocalIp(telemetry.ipAddress)) {
+      const ipAddress = telemetry.ipAddress;
+      try {
+        after(async () => {
+          const geo = await lookupIpGeoCached(ipAddress).catch(() => null);
+          if (!geo) return;
+          await queryDatabase(
+            `UPDATE admin_activity_logs
+             SET location = COALESCE(NULLIF($2, ''), location),
+                 country_code = COALESCE(NULLIF($3, ''), country_code),
+                 timezone = COALESCE(NULLIF(timezone, ''), $4)
+             WHERE id = $1`,
+            [logId, geo.location, geo.countryCode, geo.timezone]
+          ).catch(() => undefined);
+        });
+      } catch {
+        // Ignore if after() is unavailable
+      }
+    }
   } catch (error) {
     console.error("[activity] log write failed", error);
   }
@@ -1183,9 +1273,19 @@ export async function getAdminActivityLogs(limit = 60): Promise<ActivityLogItem[
     target_id: string | null;
     summary: string;
     actor: string;
+    ip_address: string;
+    location: string;
+    country_code: string;
+    browser: string;
+    os: string;
+    device_type: string;
+    timezone: string;
+    language: string;
     created_at: Date;
   }>(
-    `SELECT id, action, target_type, target_id, summary, actor, created_at
+    `SELECT id, action, target_type, target_id, summary, actor,
+            ip_address, location, country_code, browser, os, device_type, timezone, language,
+            created_at
      FROM admin_activity_logs
      ORDER BY created_at DESC
      LIMIT $1`,
@@ -1199,6 +1299,14 @@ export async function getAdminActivityLogs(limit = 60): Promise<ActivityLogItem[
     targetId: row.target_id,
     summary: row.summary,
     actor: row.actor,
+    ipAddress: row.ip_address || "Unknown",
+    location: row.location || "",
+    countryCode: row.country_code || "",
+    browser: row.browser || "Unknown",
+    os: row.os || "Unknown",
+    deviceType: row.device_type || "Desktop",
+    timezone: row.timezone || "",
+    language: row.language || "",
     createdAt: row.created_at.toISOString()
   }));
 }

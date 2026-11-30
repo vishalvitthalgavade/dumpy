@@ -1041,9 +1041,11 @@ export function AdminWorkspace({
                     <thead>
                       <tr>
                         <th>Action</th>
-                        <th>Summary</th>
-                        <th>Actor</th>
-                        <th>Timestamp</th>
+                        <th>Summary &amp; Actor</th>
+                        <th>IP Address</th>
+                        <th>Location</th>
+                        <th>Browser &amp; Device</th>
+                        <th>Timestamp &amp; Local Time</th>
                         <th aria-label="Actions" />
                       </tr>
                     </thead>
@@ -1053,9 +1055,38 @@ export function AdminWorkspace({
                           <td>
                             <span className="type-pill">{log.action}</span>
                           </td>
-                          <td>{log.summary}</td>
-                          <td>{log.actor}</td>
-                          <td>{formatDate(log.createdAt)}</td>
+                          <td className="log-summary-cell">
+                            <span>{log.summary}</span>
+                            <small className="table-subline">
+                              By {log.actor}
+                              {log.language ? ` · ${log.language}` : ""}
+                            </small>
+                          </td>
+                          <td>
+                            <code className="ip-pill">{log.ipAddress}</code>
+                          </td>
+                          <td>
+                            {log.location || log.countryCode || (
+                              <span className="muted">Unknown</span>
+                            )}
+                          </td>
+                          <td>
+                            <strong>{log.browser}</strong>
+                            <span className="muted"> · {log.os}</span>
+                            <small className="table-subline">
+                              {log.deviceType}
+                            </small>
+                          </td>
+                          <td>
+                            <span>{formatDate(log.createdAt)}</span>
+                            {log.timezone ? (
+                              <small className="table-subline">
+                                Local:{" "}
+                                {formatDateInTimeZone(log.createdAt, log.timezone)}{" "}
+                                ({log.timezone})
+                              </small>
+                            ) : null}
+                          </td>
                           <td className="table-action-cell">
                             <button
                               aria-label={`Delete activity log: ${log.summary}`}

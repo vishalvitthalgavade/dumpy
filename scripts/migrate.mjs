@@ -128,8 +128,25 @@ await pool.query(`
     summary TEXT NOT NULL,
     actor TEXT NOT NULL DEFAULT 'admin',
     ip_hash TEXT,
+    ip_address TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    country_code TEXT NOT NULL DEFAULT '',
+    browser TEXT NOT NULL DEFAULT '',
+    os TEXT NOT NULL DEFAULT '',
+    device_type TEXT NOT NULL DEFAULT '',
+    timezone TEXT NOT NULL DEFAULT '',
+    language TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+
+  ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS ip_address TEXT NOT NULL DEFAULT '';
+  ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+  ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS country_code TEXT NOT NULL DEFAULT '';
+  ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS browser TEXT NOT NULL DEFAULT '';
+  ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS os TEXT NOT NULL DEFAULT '';
+  ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS device_type TEXT NOT NULL DEFAULT '';
+  ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT '';
+  ALTER TABLE admin_activity_logs ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT '';
 
   CREATE INDEX IF NOT EXISTS admin_activity_logs_created_at_idx
     ON admin_activity_logs (created_at DESC);
