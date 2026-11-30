@@ -54,51 +54,292 @@ export type TimeSeriesPoint = {
 export type RecentVisitorItem = {
   id: string;
   sessionLabel: string;
+  ipAddress: string;
+  location: string;
+  countryCode: string;
+  browser: string;
+  os: string;
+  deviceType: string;
+  timezone: string;
+  utcOffset: string;
+  language: string;
+  screenSize: string;
+  referrer: string;
+  lastPath: string;
   firstSeenAt: string;
   lastSeenAt: string;
   uniqueVisitCount: number;
+  returnVisitCount: number;
   isActive: boolean;
   pageCount: number;
+  downloadCount: number;
+  copyCount: number;
+  eventCount: number;
 };
 
 export type AnalyticsRange = "today" | "7d" | "30d" | "90d" | "custom";
+
+export type VisitorClientTelemetry = {
+  timezone?: string;
+  utcOffset?: string;
+  language?: string;
+  screenSize?: string;
+  referrer?: string;
+};
 
 export type PreparedVisitContext = {
   path: string;
   visitorKey: string;
   ipHash: string;
+  ipAddress: string;
+  location: string;
+  countryCode: string;
+  browser: string;
+  os: string;
+  deviceType: string;
+  userAgent: string;
+  timezone: string;
+  utcOffset: string;
+  language: string;
+  screenSize: string;
+  referrer: string;
   userAgentHash: string;
   sessionId: string;
   isNewSession: boolean;
 };
+
+type CachedGeoEntry = {
+  location: string;
+  countryCode: string;
+  timezone: string;
+  expiresAt: number;
+};
+
+declare global {
+  var dumpyardIpGeoCache: Map<string, CachedGeoEntry> | undefined;
+}
+
+const GEO_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
+function getGeoCache() {
+  global.dumpyardIpGeoCache ??= new Map<string, CachedGeoEntry>();
+  return global.dumpyardIpGeoCache;
+}
 
 function hashValue(value: string) {
   const salt = process.env.AUTH_SECRET ?? "dumpyard-analytics";
   return createHash("sha256").update(`${salt}:${value}`).digest("hex");
 }
 
-function getIpAddress(headerStore: Headers) {
-  const forwardedFor = headerStore.get("x-forwarded-for");
-  if (forwardedFor) {
-    return forwardedFor.split(",")[0]?.trim() || "unknown";
+function normalizeIp(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("::ffff:")) {
+    return trimmed.slice(7);
   }
+  return trimmed;
+}
 
+function getIpAddress(headerStore: Headers): string {
+  const candidates = [
+    headerStore.get("x-vercel-forwarded-for")?.split(",")[0],
+    headerStore.get("cf-connecting-ip"),
+    headerStore.get("x-real-ip"),
+    headerStore.get("x-forwarded-for")?.split(",")[0]
+  ];
+
+  for (const candidate of candidates) {
+    if (candidate && candidate.trim()) {
+      return normalizeIp(candidate);
+    }
+  }
+  return "unknown";
+}
+
+export function isPrivateOrLocalIp(ip: string): boolean {
+  if (!ip || ip === "unknown") return true;
+  if (ip === "::1" || ip === "127.0.0.1" || ip.startsWith("127.")) return true;
+  if (ip.startsWith("10.") || ip.startsWith("192.168.")) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return true;
+  const lower = ip.toLowerCase();
   return (
-    headerStore.get("x-real-ip") ??
-    headerStore.get("cf-connecting-ip") ??
-    "unknown"
+    lower.startsWith("fc") ||
+    lower.startsWith("fd") ||
+    lower.startsWith("fe80:")
   );
 }
 
-export async function prepareVisitorContext(path: string): Promise<PreparedVisitContext> {
+function decodeHeaderValue(raw: string | null): string {
+  if (!raw) return "";
+  try {
+    return decodeURIComponent(raw.replace(/\+/g, " ")).trim();
+  } catch {
+    return raw.trim();
+  }
+}
+
+function resolveCountryName(code: string): string {
+  const upper = code.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(upper) || upper === "XX" || upper === "T1") {
+    return "";
+  }
+  try {
+    const names = new Intl.DisplayNames(["en"], { type: "region" });
+    return names.of(upper) || upper;
+  } catch {
+    return upper;
+  }
+}
+
+function formatLocationParts(parts: string[]): string {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+  }
+  return cleaned.join(", ");
+}
+
+function extractHeaderLocation(
+  headerStore: Headers,
+  ipAddress: string
+): { location: string; countryCode: string; headerTimezone: string } {
+  if (ipAddress === "::1" || ipAddress.startsWith("127.")) {
+    return { location: "Localhost", countryCode: "", headerTimezone: "" };
+  }
+  if (isPrivateOrLocalIp(ipAddress) && ipAddress !== "unknown") {
+    return { location: "Local Network", countryCode: "", headerTimezone: "" };
+  }
+
+  const city = decodeHeaderValue(
+    headerStore.get("x-vercel-ip-city") ?? headerStore.get("cf-ipcity")
+  );
+  const region = decodeHeaderValue(
+    headerStore.get("x-vercel-ip-country-region") ?? headerStore.get("cf-region")
+  );
+  const countryCode = (
+    headerStore.get("x-vercel-ip-country") ??
+    headerStore.get("cf-ipcountry") ??
+    ""
+  )
+    .trim()
+    .toUpperCase()
+    .slice(0, 4);
+  const headerTimezone = decodeHeaderValue(headerStore.get("x-vercel-ip-timezone"));
+  const countryName = resolveCountryName(countryCode);
+  const location = formatLocationParts([city, region, countryName]);
+
+  return { location, countryCode, headerTimezone };
+}
+
+function parseUserAgent(ua: string): {
+  browser: string;
+  os: string;
+  deviceType: string;
+} {
+  if (!ua) {
+    return { browser: "Unknown", os: "Unknown", deviceType: "Desktop" };
+  }
+
+  let browser = "Unknown Browser";
+  const matchers: [RegExp, string][] = [
+    [/EdgA?\/([\d.]+)/, "Edge"],
+    [/OPR\/([\d.]+)/, "Opera"],
+    [/SamsungBrowser\/([\d.]+)/, "Samsung Internet"],
+    [/CriOS\/([\d.]+)/, "Chrome (iOS)"],
+    [/FxiOS\/([\d.]+)/, "Firefox (iOS)"],
+    [/Firefox\/([\d.]+)/, "Firefox"],
+    [/Chrome\/([\d.]+)/, "Chrome"],
+    [/Version\/([\d.]+).*Safari\//, "Safari"],
+    [/Safari\/([\d.]+)/, "Safari"]
+  ];
+
+  for (const [pattern, label] of matchers) {
+    const match = ua.match(pattern);
+    if (match) {
+      const major = match[1]?.split(".")[0];
+      browser = major ? `${label} ${major}` : label;
+      break;
+    }
+  }
+
+  let os = "Unknown OS";
+  if (/Windows NT 10\.0/.test(ua)) os = "Windows";
+  else if (/Windows NT 6\.[1-3]/.test(ua)) os = "Windows";
+  else if (/Android ([\d.]+)/.test(ua)) {
+    const ver = ua.match(/Android ([\d.]+)/)?.[1]?.split(".")[0];
+    os = ver ? `Android ${ver}` : "Android";
+  } else if (/iPhone|iPad|iPod/.test(ua)) {
+    const ver = ua.match(/OS ([\d_]+)/)?.[1]?.replace(/_/g, ".");
+    os = ver ? `iOS ${ver.split(".")[0]}` : "iOS";
+  } else if (/Mac OS X ([\d_]+)/.test(ua)) {
+    os = "macOS";
+  } else if (/CrOS/.test(ua)) {
+    os = "ChromeOS";
+  } else if (/Linux/.test(ua)) {
+    os = "Linux";
+  }
+
+  let deviceType = "Desktop";
+  if (/iPad|Tablet|PlayBook|Silk/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) {
+    deviceType = "Tablet";
+  } else if (/Mobi|iPhone|iPod|Android.*Mobile|Windows Phone/i.test(ua)) {
+    deviceType = "Mobile";
+  }
+
+  return { browser, os, deviceType };
+}
+
+function sanitizeTelemetry(value: string | undefined, maxLen: number): string {
+  if (!value) return "";
+  return value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, maxLen);
+}
+
+export async function prepareVisitorContext(
+  path: string,
+  telemetry?: VisitorClientTelemetry
+): Promise<PreparedVisitContext> {
   const headerStore = await headers();
   const cookieStore = await cookies();
   const existingSession = cookieStore.get(VISITOR_SESSION_COOKIE)?.value;
 
-  const userAgent = headerStore.get("user-agent") ?? "";
+  const userAgent = sanitizeTelemetry(headerStore.get("user-agent") ?? "", 400);
   const ipAddress = getIpAddress(headerStore);
   const ipHash = hashValue(ipAddress);
   const userAgentHash = hashValue(userAgent || "unknown");
+
+  const { location: headerLoc, countryCode: headerCountry, headerTimezone } =
+    extractHeaderLocation(headerStore, ipAddress);
+
+  const cachedGeo =
+    !headerLoc && !isPrivateOrLocalIp(ipAddress)
+      ? getGeoCache().get(ipAddress)
+      : undefined;
+  const activeGeo =
+    cachedGeo && cachedGeo.expiresAt > Date.now() ? cachedGeo : undefined;
+
+  const location = headerLoc || activeGeo?.location || "";
+  const countryCode = headerCountry || activeGeo?.countryCode || "";
+  const parsedUa = parseUserAgent(userAgent);
+
+  const timezone =
+    sanitizeTelemetry(telemetry?.timezone, 80) ||
+    activeGeo?.timezone ||
+    headerTimezone ||
+    "";
+  const utcOffset = sanitizeTelemetry(telemetry?.utcOffset, 24);
+  const language = sanitizeTelemetry(
+    telemetry?.language ||
+      headerStore.get("accept-language")?.split(",")[0] ||
+      "",
+    32
+  );
+  const screenSize = sanitizeTelemetry(telemetry?.screenSize, 32);
+  const referrer = sanitizeTelemetry(telemetry?.referrer, 240);
 
   // Use cookie session when present; otherwise fall back to a deterministic
   // IP+UA digest so concurrent requests, cookie blockers, or incognito reloads
@@ -112,32 +353,163 @@ export async function prepareVisitorContext(path: string): Promise<PreparedVisit
     path,
     visitorKey,
     ipHash,
+    ipAddress,
+    location,
+    countryCode,
+    browser: parsedUa.browser,
+    os: parsedUa.os,
+    deviceType: parsedUa.deviceType,
+    userAgent,
+    timezone,
+    utcOffset,
+    language,
+    screenSize,
+    referrer,
     userAgentHash,
     sessionId,
     isNewSession
   };
 }
 
+export async function resolveVisitorGeoFallback(
+  visitorKey: string,
+  ipAddress: string
+): Promise<void> {
+  if (isPrivateOrLocalIp(ipAddress)) {
+    return;
+  }
+
+  const cache = getGeoCache();
+  let geo = cache.get(ipAddress);
+  if (!geo || geo.expiresAt <= Date.now()) {
+    try {
+      const response = await fetch(
+        `https://ipwho.is/${encodeURIComponent(ipAddress)}`,
+        {
+          signal: AbortSignal.timeout(2000),
+          headers: { Accept: "application/json" }
+        }
+      );
+      if (!response.ok) {
+        return;
+      }
+      const data = (await response.json()) as {
+        success?: boolean;
+        city?: string;
+        region?: string;
+        country?: string;
+        country_code?: string;
+        timezone?: { id?: string };
+      };
+      if (!data.success) {
+        return;
+      }
+
+      const location = formatLocationParts([
+        data.city ?? "",
+        data.region ?? "",
+        data.country ?? ""
+      ]);
+      const countryCode = (data.country_code ?? "").trim().toUpperCase().slice(0, 4);
+      const timezone = (data.timezone?.id ?? "").trim().slice(0, 80);
+
+      if (!location && !countryCode && !timezone) {
+        return;
+      }
+
+      if (cache.size > 2000) {
+        cache.clear();
+      }
+      geo = {
+        location,
+        countryCode,
+        timezone,
+        expiresAt: Date.now() + GEO_CACHE_TTL_MS
+      };
+      cache.set(ipAddress, geo);
+    } catch {
+      return;
+    }
+  }
+
+  if (!geo.location && !geo.countryCode && !geo.timezone) {
+    return;
+  }
+
+  await queryDatabase(
+    `UPDATE visitor_identities
+     SET location = COALESCE(NULLIF($2, ''), location),
+         country_code = COALESCE(NULLIF($3, ''), country_code),
+         timezone = COALESCE(NULLIF(timezone, ''), $4)
+     WHERE visitor_key = $1`,
+    [visitorKey, geo.location, geo.countryCode, geo.timezone]
+  );
+}
+
 export async function recordPreparedVisit(
   context: PreparedVisitContext,
   options?: { heartbeat?: boolean; eventType?: AnalyticsEventType }
 ) {
+  const isHeartbeat = Boolean(options?.heartbeat);
   const result = await queryDatabase<{ id: string }>(
     `INSERT INTO visitor_identities (
-       visitor_key, ip_hash, user_agent_hash, session_id,
+       visitor_key, ip_hash, ip_address, location, country_code,
+       browser, os, device_type, user_agent, timezone, utc_offset,
+       language, screen_size, referrer, last_path,
+       user_agent_hash, session_id,
        first_seen_at, last_seen_at, last_unique_at, unique_visit_count
      )
-     VALUES ($1, $2, $3, $4, NOW(), NOW(), NOW(), 1)
+     VALUES (
+       $1, $2, $3, $4, $5,
+       $6, $7, $8, $9, $10, $11,
+       $12, $13, $14, $15,
+       $16, $17,
+       NOW(), NOW(), NOW(), 1
+     )
      ON CONFLICT (visitor_key)
      DO UPDATE SET
        last_seen_at = NOW(),
+       ip_hash = EXCLUDED.ip_hash,
+       ip_address = CASE
+         WHEN EXCLUDED.ip_address NOT IN ('', 'unknown')
+         THEN EXCLUDED.ip_address
+         ELSE visitor_identities.ip_address
+       END,
+       location = CASE
+         WHEN EXCLUDED.location <> ''
+         THEN EXCLUDED.location
+         ELSE visitor_identities.location
+       END,
+       country_code = CASE
+         WHEN EXCLUDED.country_code <> ''
+         THEN EXCLUDED.country_code
+         ELSE visitor_identities.country_code
+       END,
+       browser = CASE
+         WHEN EXCLUDED.browser NOT IN ('', 'Unknown', 'Unknown Browser')
+         THEN EXCLUDED.browser
+         ELSE visitor_identities.browser
+       END,
+       os = CASE
+         WHEN EXCLUDED.os NOT IN ('', 'Unknown', 'Unknown OS')
+         THEN EXCLUDED.os
+         ELSE visitor_identities.os
+       END,
+       device_type = COALESCE(NULLIF(EXCLUDED.device_type, ''), visitor_identities.device_type),
+       user_agent = COALESCE(NULLIF(EXCLUDED.user_agent, ''), visitor_identities.user_agent),
+       timezone = COALESCE(NULLIF(EXCLUDED.timezone, ''), visitor_identities.timezone),
+       utc_offset = COALESCE(NULLIF(EXCLUDED.utc_offset, ''), visitor_identities.utc_offset),
+       language = COALESCE(NULLIF(EXCLUDED.language, ''), visitor_identities.language),
+       screen_size = COALESCE(NULLIF(EXCLUDED.screen_size, ''), visitor_identities.screen_size),
+       referrer = COALESCE(NULLIF(EXCLUDED.referrer, ''), visitor_identities.referrer),
+       last_path = CASE WHEN $19::boolean THEN visitor_identities.last_path ELSE EXCLUDED.last_path END,
        last_unique_at = CASE
-         WHEN visitor_identities.last_unique_at < NOW() - ($5::interval)
+         WHEN visitor_identities.last_unique_at < NOW() - ($18::interval)
          THEN NOW()
          ELSE visitor_identities.last_unique_at
        END,
        unique_visit_count = CASE
-         WHEN visitor_identities.last_unique_at < NOW() - ($5::interval)
+         WHEN visitor_identities.last_unique_at < NOW() - ($18::interval)
          THEN visitor_identities.unique_visit_count + 1
          ELSE visitor_identities.unique_visit_count
        END
@@ -145,13 +517,27 @@ export async function recordPreparedVisit(
     [
       context.visitorKey,
       context.ipHash,
+      context.ipAddress,
+      context.location,
+      context.countryCode,
+      context.browser,
+      context.os,
+      context.deviceType,
+      context.userAgent,
+      context.timezone,
+      context.utcOffset,
+      context.language,
+      context.screenSize,
+      context.referrer,
+      context.path,
       context.userAgentHash,
       context.sessionId,
-      `${SESSION_UNIQUE_WINDOW_MINUTES} minutes`
+      `${SESSION_UNIQUE_WINDOW_MINUTES} minutes`,
+      isHeartbeat
     ]
   );
 
-  if (options?.heartbeat) {
+  if (isHeartbeat) {
     return;
   }
 
@@ -494,23 +880,57 @@ export async function getRecentVisitors(limit = 25): Promise<RecentVisitorItem[]
   const result = await queryDatabase<{
     id: string;
     session_id: string;
+    ip_address: string;
+    location: string;
+    country_code: string;
+    browser: string;
+    os: string;
+    device_type: string;
+    timezone: string;
+    utc_offset: string;
+    language: string;
+    screen_size: string;
+    referrer: string;
+    last_path: string;
     first_seen_at: Date;
     last_seen_at: Date;
     unique_visit_count: number;
     is_active: boolean;
     page_count: string;
+    download_count: string;
+    copy_count: string;
+    event_count: string;
   }>(
     `SELECT
        vi.id,
        vi.session_id,
+       vi.ip_address,
+       vi.location,
+       vi.country_code,
+       vi.browser,
+       vi.os,
+       vi.device_type,
+       vi.timezone,
+       vi.utc_offset,
+       vi.language,
+       vi.screen_size,
+       vi.referrer,
+       vi.last_path,
        vi.first_seen_at,
        vi.last_seen_at,
        vi.unique_visit_count,
        (vi.last_seen_at >= NOW() - ($2::interval)) AS is_active,
-       COUNT(v.id) FILTER (WHERE v.event_type = 'view') AS page_count
+       COUNT(v.id) FILTER (WHERE v.event_type = 'view') AS page_count,
+       COUNT(v.id) FILTER (WHERE v.event_type = 'download' OR v.path LIKE '%?download=1') AS download_count,
+       COUNT(v.id) FILTER (WHERE v.event_type = 'copy') AS copy_count,
+       COUNT(v.id) AS event_count
      FROM visitor_identities vi
      LEFT JOIN visitor_page_visits v ON v.visitor_id = vi.id
-     GROUP BY vi.id, vi.session_id, vi.first_seen_at, vi.last_seen_at, vi.unique_visit_count
+     GROUP BY
+       vi.id, vi.session_id, vi.ip_address, vi.location, vi.country_code,
+       vi.browser, vi.os, vi.device_type, vi.timezone, vi.utc_offset,
+       vi.language, vi.screen_size, vi.referrer, vi.last_path,
+       vi.first_seen_at, vi.last_seen_at, vi.unique_visit_count
      ORDER BY vi.last_seen_at DESC
      LIMIT $1`,
     [limit, `${ACTIVE_VISITOR_WINDOW_SECONDS} seconds`]
@@ -519,11 +939,27 @@ export async function getRecentVisitors(limit = 25): Promise<RecentVisitorItem[]
   return result.rows.map((row) => ({
     id: row.id,
     sessionLabel: `Visitor #${row.session_id.slice(0, 6).toUpperCase()}`,
+    ipAddress: row.ip_address || "Unknown",
+    location: row.location || "",
+    countryCode: row.country_code || "",
+    browser: row.browser || "Unknown",
+    os: row.os || "Unknown",
+    deviceType: row.device_type || "Desktop",
+    timezone: row.timezone || "",
+    utcOffset: row.utc_offset || "",
+    language: row.language || "",
+    screenSize: row.screen_size || "",
+    referrer: row.referrer || "",
+    lastPath: row.last_path || "/",
     firstSeenAt: row.first_seen_at.toISOString(),
     lastSeenAt: row.last_seen_at.toISOString(),
     uniqueVisitCount: row.unique_visit_count,
+    returnVisitCount: Math.max(0, row.unique_visit_count - 1),
     isActive: Boolean(row.is_active),
-    pageCount: Number(row.page_count ?? 0)
+    pageCount: Number(row.page_count ?? 0),
+    downloadCount: Number(row.download_count ?? 0),
+    copyCount: Number(row.copy_count ?? 0),
+    eventCount: Number(row.event_count ?? 0)
   }));
 }
 

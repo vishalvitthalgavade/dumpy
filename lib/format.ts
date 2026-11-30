@@ -32,6 +32,31 @@ export function formatDate(value: string | null) {
   }).format(new Date(value));
 }
 
+export function formatDateInTimeZone(
+  value: string | null,
+  timeZone?: string | null
+) {
+  if (!value) {
+    return "Unknown";
+  }
+
+  const targetZone = timeZone?.trim() || "Asia/Kolkata";
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+      timeZone: targetZone
+    }).format(new Date(value));
+  } catch {
+    return formatDate(value);
+  }
+}
+
 export function formatShortDate(value: string | null) {
   if (!value) {
     return "Not saved yet";

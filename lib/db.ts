@@ -277,6 +277,19 @@ async function runSchemaInitialization() {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       visitor_key TEXT NOT NULL UNIQUE,
       ip_hash TEXT NOT NULL,
+      ip_address TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      country_code TEXT NOT NULL DEFAULT '',
+      browser TEXT NOT NULL DEFAULT '',
+      os TEXT NOT NULL DEFAULT '',
+      device_type TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      timezone TEXT NOT NULL DEFAULT '',
+      utc_offset TEXT NOT NULL DEFAULT '',
+      language TEXT NOT NULL DEFAULT '',
+      screen_size TEXT NOT NULL DEFAULT '',
+      referrer TEXT NOT NULL DEFAULT '',
+      last_path TEXT NOT NULL DEFAULT '',
       user_agent_hash TEXT NOT NULL,
       session_id TEXT NOT NULL,
       first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -284,6 +297,20 @@ async function runSchemaInitialization() {
       last_unique_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       unique_visit_count INTEGER NOT NULL DEFAULT 1
     );
+
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS ip_address TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS country_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS browser TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS os TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS device_type TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS utc_offset TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS screen_size TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS referrer TEXT NOT NULL DEFAULT '';
+    ALTER TABLE visitor_identities ADD COLUMN IF NOT EXISTS last_path TEXT NOT NULL DEFAULT '';
 
     CREATE TABLE IF NOT EXISTS visitor_page_visits (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

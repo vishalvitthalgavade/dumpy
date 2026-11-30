@@ -42,7 +42,7 @@ import type {
   StoredFile,
   TextEntry
 } from "@/lib/db";
-import { formatBytes, formatDate } from "@/lib/format";
+import { formatBytes, formatDate, formatDateInTimeZone } from "@/lib/format";
 
 const LIVE_POLL_MS = 5 * 1000;
 
@@ -821,7 +821,7 @@ export function AdminWorkspace({
               <div className="section-title">
                 <div>
                   <p className="kicker">Visitor History</p>
-                  <h3>Recent browser sessions (anonymized)</h3>
+                  <h3>Recent browser sessions &amp; visitor details</h3>
                 </div>
               </div>
 
@@ -829,15 +829,18 @@ export function AdminWorkspace({
                 <div className="empty-box">No visitor sessions recorded yet.</div>
               ) : (
                 <div className="table-scroll">
-                  <table className="data-table">
+                  <table className="data-table visitors-table">
                     <thead>
                       <tr>
-                        <th>Session</th>
+                        <th>Visitor</th>
+                        <th>IP Address</th>
+                        <th>Location</th>
                         <th>Status</th>
-                        <th>First Seen</th>
-                        <th>Last Seen</th>
-                        <th>Return Visits</th>
-                        <th>Events</th>
+                        <th>Browser &amp; Device</th>
+                        <th>Browser Time</th>
+                        <th>First &amp; Last Seen (IST)</th>
+                        <th>Visits</th>
+                        <th>Activity &amp; Events</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -845,6 +848,18 @@ export function AdminWorkspace({
                         <tr key={v.id}>
                           <td>
                             <code>{v.sessionLabel}</code>
+                            <small className="table-subline">
+                              {v.referrer ? `via ${v.referrer}` : "Direct"}
+                              {v.language ? ` · ${v.language}` : ""}
+                            </small>
+                          </td>
+                          <td>
+                            <code className="ip-pill">{v.ipAddress}</code>
+                          </td>
+                          <td>
+                            {v.location || v.countryCode || (
+                              <span className="muted">Unknown</span>
+                            )}
                           </td>
                           <td>
                             <span
@@ -853,10 +868,61 @@ export function AdminWorkspace({
                               {v.isActive ? "Active now" : "Idle"}
                             </span>
                           </td>
-                          <td>{formatDate(v.firstSeenAt)}</td>
-                          <td>{formatDate(v.lastSeenAt)}</td>
-                          <td>{v.uniqueVisitCount}</td>
-                          <td>{v.pageCount}</td>
+                          <td>
+                            <strong>{v.browser}</strong>
+                            <span className="muted"> · {v.os}</span>
+                            <small className="table-subline">
+                              {v.deviceType}
+                              {v.screenSize ? ` · ${v.screenSize}` : ""}
+                            </small>
+                          </td>
+                          <td>
+                            {v.timezone ? (
+                              <>
+                                <span>
+                                  {formatDateInTimeZone(v.lastSeenAt, v.timezone)}
+                                </span>
+                                <small className="table-subline">
+                                  {v.timezone}
+                                  {v.utcOffset ? ` (${v.utcOffset})` : ""}
+                                </small>
+                              </>
+                            ) : v.utcOffset ? (
+                              <span>{v.utcOffset}</span>
+                            ) : (
+                              <span className="muted">Pending</span>
+                            )}
+                          </td>
+                          <td>
+                            <span>{formatDate(v.lastSeenAt)}</span>
+                            <small className="table-subline">
+                              First: {formatDate(v.firstSeenAt)}
+                            </small>
+                          </td>
+                          <td>
+                            <strong>
+                              {v.uniqueVisitCount}{" "}
+                              {v.uniqueVisitCount === 1 ? "visit" : "visits"}
+                            </strong>
+                            <small className="table-subline">
+                              {v.returnVisitCount > 0
+                                ? `${v.returnVisitCount} return`
+                                : "First visit"}
+                            </small>
+                          </td>
+                          <td>
+                            <strong>
+                              {v.eventCount}{" "}
+                              {v.eventCount === 1 ? "event" : "events"}
+                            </strong>
+                            <small className="table-subline">
+                              {v.pageCount} views · {v.downloadCount} dl ·{" "}
+                              {v.copyCount} copies
+                            </small>
+                            <small className="table-subline">
+                              Last: <code>{v.lastPath}</code>
+                            </small>
+                          </td>
                         </tr>
                       ))}
                     </tbody>

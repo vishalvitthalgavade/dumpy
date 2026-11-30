@@ -2,8 +2,10 @@ import { revalidateTag } from "next/cache";
 import { after, NextResponse } from "next/server";
 import {
   isBotRequest,
+  isPrivateOrLocalIp,
   prepareVisitorContext,
   recordPreparedVisit,
+  resolveVisitorGeoFallback,
   VISITOR_SESSION_COOKIE,
   VISITOR_SESSION_MAX_AGE
 } from "@/lib/analytics";
@@ -23,21 +25,44 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as {
     path?: string;
     heartbeat?: boolean;
+    timezone?: string;
+    utcOffset?: string;
+    language?: string;
+    screenSize?: string;
+    referrer?: string;
   };
   const cleanPath = body.path?.slice(0, 300) || "/";
   const heartbeat = Boolean(body.heartbeat);
 
   let context: Awaited<ReturnType<typeof prepareVisitorContext>> | null = null;
   try {
-    context = await prepareVisitorContext(cleanPath);
+    context = await prepareVisitorContext(cleanPath, {
+      timezone: body.timezone,
+      utcOffset: body.utcOffset,
+      language: body.language,
+      screenSize: body.screenSize,
+      referrer: body.referrer
+    });
     if (context) {
       await recordPreparedVisit(context, { heartbeat });
-      if (!heartbeat) {
-        after(() => {
-          try {
-            revalidateTag("analytics", { expire: 0 });
-          } catch {
-            // Ignore cache revalidation failures
+      const needsGeoFallback =
+        !context.location && !isPrivateOrLocalIp(context.ipAddress);
+
+      if (!heartbeat || needsGeoFallback) {
+        const visitorKey = context.visitorKey;
+        const ipAddress = context.ipAddress;
+        after(async () => {
+          if (needsGeoFallback) {
+            await resolveVisitorGeoFallback(visitorKey, ipAddress).catch(
+              () => undefined
+            );
+          }
+          if (!heartbeat) {
+            try {
+              revalidateTag("analytics", { expire: 0 });
+            } catch {
+              // Ignore cache revalidation failures
+            }
           }
         });
       }
